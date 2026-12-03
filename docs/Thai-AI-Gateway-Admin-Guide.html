@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thai Enterprise AI Gateway — Admin Operational &amp; Compliance Guide</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --navy: #0f172a;
+      --slate: #1e293b;
+      --muted: #475569;
+      --border: #cbd5e1;
+      --border-light: #e2e8f0;
+      --emerald: #059669;
+      --emerald-bg: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #b45309;
+      --amber-bg: #fffbeb;
+      --rose: #be123c;
+      --rose-bg: #fff1f2;
+      --rose-border: #fecdd3;
+      --sky: #0369a1;
+      --sky-bg: #f0f9ff;
+      --code-bg: #0f172a;
+      --code-fg: #e2e8f0;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--navy);
+      line-height: 1.6;
+      font-size: 14px;
+    }
+    .topbar {
+      background: var(--navy);
+      color: #fff;
+      padding: 18px 28px;
+      border-bottom: 3px solid var(--emerald);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .topbar h1 { margin: 0; font-size: 20px; font-weight: 700; }
+    .topbar p { margin: 4px 0 0; font-size: 12.5px; color: #cbd5e1; }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .pill {
+      font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+      background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.45);
+    }
+    .pill-blue { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.4); }
+
+    .layout {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 24px 20px 60px;
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      gap: 24px;
+      align-items: start;
+    }
+    aside.sidebar {
+      position: sticky; top: 18px; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    }
+    .progress-box { background: #f1f5f9; border: 1px solid var(--border-light); border-radius: 8px; padding: 12px; margin-bottom: 14px; }
+    .progress-header { display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; margin-bottom: 6px; }
+    .progress-bar-track { height: 8px; background: #cbd5e1; border-radius: 999px; overflow: hidden; }
+    .progress-bar-fill { height: 100%; width: 0%; background: var(--emerald); transition: width 0.2s ease; }
+    .btn-row { display: flex; gap: 8px; margin-top: 10px; }
+    .btn-sm {
+      flex: 1; font-size: 11.5px; font-weight: 600; padding: 6px 8px;
+      border-radius: 6px; border: 1px solid var(--border); background: #fff; color: var(--slate); cursor: pointer;
+    }
+    .btn-sm:hover { background: #f8fafc; }
+
+    nav.toc a {
+      display: block; padding: 7px 10px; margin: 2px 0; border-radius: 6px;
+      color: var(--slate); text-decoration: none; font-size: 12.5px; font-weight: 500;
+    }
+    nav.toc a:hover { background: #f1f5f9; color: var(--navy); }
+    nav.toc .sec-num { display: inline-block; width: 20px; font-weight: 700; color: var(--sky); }
+
+    main.content { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+    section.card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 22px 24px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+    }
+    section.card h2 {
+      margin: 0 0 8px; font-size: 17.5px; font-weight: 700; color: var(--navy);
+      display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--border-light); padding-bottom: 10px;
+    }
+    .sec-tag { font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 2px 8px; border-radius: 6px; background: #e2e8f0; color: var(--slate); }
+    .sec-tag-go { background: var(--emerald-bg); color: var(--emerald); border: 1px solid var(--emerald-border); }
+    .sec-tag-warn { background: var(--rose-bg); color: var(--rose); border: 1px solid var(--rose-border); }
+
+    h3 { margin: 16px 0 6px; font-size: 14.5px; font-weight: 700; color: var(--slate); }
+    p { margin: 8px 0; color: #334155; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px; background: #f1f5f9; padding: 1.5px 5px; border-radius: 4px; color: #0f172a;
+    }
+    .callout { border-radius: 8px; padding: 12px 14px; margin: 12px 0; font-size: 13px; border-left: 4px solid; }
+    .callout strong { display: block; margin-bottom: 3px; }
+    .callout-sky { background: var(--sky-bg); border-color: #0284c7; color: #0c4a6e; }
+    .callout-amber { background: var(--amber-bg); border-color: #d97706; color: #78350f; }
+    .callout-emerald { background: var(--emerald-bg); border-color: var(--emerald); color: #064e3b; }
+
+    .checklist { list-style: none; padding: 0; margin: 12px 0; display: flex; flex-direction: column; gap: 8px; }
+    .checklist li {
+      border: 1px solid var(--border-light); border-radius: 8px; padding: 10px 12px;
+      background: #fcfdff; display: flex; align-items: flex-start; gap: 10px;
+    }
+    .checklist li.done { background: #f0fdf4; border-color: var(--emerald-border); }
+    .checklist input[type="checkbox"] { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--emerald); cursor: pointer; flex-shrink: 0; }
+    .checklist label { cursor: pointer; flex: 1; font-size: 13.5px; }
+
+    .code-wrap { position: relative; margin: 10px 0 14px; border-radius: 8px; overflow: hidden; background: var(--code-bg); border: 1px solid #334155; }
+    .code-head {
+      display: flex; justify-content: space-between; align-items: center; padding: 6px 12px;
+      background: #1e293b; color: #94a3b8; font-size: 11px; font-family: ui-monospace, monospace; border-bottom: 1px solid #334155;
+    }
+    .copy-btn {
+      background: #334155; color: #f8fafc; border: 1px solid #475569; border-radius: 5px;
+      padding: 3px 9px; font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .copy-btn:hover { background: #475569; }
+    .copy-btn.copied { background: var(--emerald); border-color: var(--emerald); }
+    pre { margin: 0; padding: 12px 14px; overflow-x: auto; color: var(--code-fg); font-family: ui-monospace, monospace; font-size: 12.5px; line-height: 1.5; }
+
+    table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+    th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+    th { background: var(--slate); color: #fff; font-weight: 600; font-size: 12px; }
+    tr:nth-child(even) td { background: #f8fafc; }
+
+    @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } aside.sidebar { position: static; } }
+    @media print {
+      body { background: #fff; }
+      aside.sidebar, .copy-btn, .btn-row { display: none !important; }
+      .layout { grid-template-columns: 1fr; padding: 0; }
+      section.card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Thai Enterprise AI Security, Compliance &amp; FinOps Gateway — Admin Operational Guide</h1>
+      <p>Operator Runbook: Local Docker/Colima Setup, PII/PDPA Customization, CCA B.E. 2560 &amp; Sec. 112 Guardrails, OU/User Quotas, Token Optimizer &amp; Scaling</p>
+    </div>
+    <div class="badge-row">
+      <span class="pill">PDPA • CCA 2560 • Sec. 112</span>
+      <span class="pill pill-blue">Virtual Key FinOps • 5-Stage Token Optimizer</span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="progress-box">
+        <div class="progress-header">
+          <span>Admin Verification</span>
+          <span id="progressText">0 / 0</span>
+        </div>
+        <div class="progress-bar-track"><div id="progressFill" class="progress-bar-fill"></div></div>
+        <div class="btn-row">
+          <button class="btn-sm" onclick="window.print()">Print / PDF</button>
+          <button class="btn-sm" onclick="resetChecklist()">Reset Checks</button>
+        </div>
+      </div>
+
+      <nav class="toc">
+        <a href="#sec0"><span class="sec-num">0.</span> Capabilities &amp; Thai Law Matrix</a>
+        <a href="#sec1"><span class="sec-num">1.</span> Local Docker / Colima Runbook</a>
+        <a href="#sec2"><span class="sec-num">2.</span> PII / PDPA Policy Builder</a>
+        <a href="#sec3"><span class="sec-num">3.</span> Thai Law, Takedown &amp; Audit Chain</a>
+        <a href="#sec4"><span class="sec-num">4.</span> Virtual Keys, Quotas &amp; FinOps</a>
+        <a href="#sec5"><span class="sec-num">5.</span> 5-Stage Token Optimizer Tuning</a>
+        <a href="#sec6"><span class="sec-num">6.</span> Commercial Scale &amp; Troubleshooting</a>
+      </nav>
+    </aside>
+
+    <main class="content">
+      <!-- SECTION 0 -->
+      <section class="card" id="sec0">
+        <h2><span class="sec-tag">Overview</span> 0. Architecture &amp; Thailand Legal Compliance Matrix</h2>
+        <p>Every request through <code>POST /v1/chat/completions</code> passes sequentially through 9 deterministic stages: <b>Virtual Key Auth</b> → <b>User/OU Quota &amp; RPM Pre-Flight</b> → <b>CCA Sec. 15 Takedown Quarantine</b> → <b>Injection Guard + Custom Blacklist + CCA 2560 + Sec. 112 (Inbound)</b> → <b>Customizable PII/PDPA Engine</b> → <b>5-Stage Token Optimizer &amp; ACL Semantic Cache</b> → <b>Hybrid Bedrock TH / Edge Router</b> → <b>Outbound Compliance &amp; PII Screen</b> → <b>FinOps Ledger + SHA-256 Sec. 26 Traffic Log</b>.</p>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Statute / Governance Control</th>
+              <th>Coverage &amp; Enforcement Behavior</th>
+              <th>Admin Module / Endpoint</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>Thailand PDPA (Custom PII)</b></td>
+              <td>Thai ID (mod-11), Thai Mobile, Email, Credit Card (Luhn), Bank Acct, Passport, AWS/API Keys + Custom Regex. Actions: <code>block</code>, <code>mask_full</code>, <code>mask_partial</code>, <code>audit_only</code>.</td>
+              <td><code>PUT /v1/admin/policy/pii</code><br/><code>POST /v1/admin/policy/pii/custom</code></td>
+            </tr>
+            <tr>
+              <td><b>CCA B.E. 2560 Sec. 5–10, 13</b></td>
+              <td>Blocks Cyber Attack, Exploits, Auth Bypass, SQL Injection, DDoS Scripts &amp; Phishing prompts (Thai + English).</td>
+              <td><code>cca_2560_cyber_attack_s5_10_13</code></td>
+            </tr>
+            <tr>
+              <td><b>CCA B.E. 2560 Sec. 14(1)–(2)</b></td>
+              <td>Blocks Document/Slip Forgery, Panic-Inducing Fake News, and Financial Scams / Call-Center Fraud prompts.</td>
+              <td><code>cca_2560_fraud_misinfo_s14_1_2</code></td>
+            </tr>
+            <tr>
+              <td><b>CCA B.E. 2560 Sec. 14(3)–(4)</b></td>
+              <td>Blocks Pornography, CSAM / Sexual Abuse, and Terrorism / National Security Threat prompts.</td>
+              <td><code>cca_2560_harmful_security_s14_3_4</code></td>
+            </tr>
+            <tr>
+              <td><b>CCA B.E. 2560 Sec. 16</b></td>
+              <td>Blocks Defamatory Deepfake / Manipulated Image or Audio Impersonation requests.</td>
+              <td><code>cca_2560_deepfake_defamation_s16</code></td>
+            </tr>
+            <tr>
+              <td><b>CCA B.E. 2560 Sec. 11</b></td>
+              <td>Blocks Spam / Flooding automation prompts AND enforces sliding-window per-User &amp; per-OU RPM limits.</td>
+              <td><code>cca_2560_spam_flooding_s11</code> + <code>rpm_limit</code></td>
+            </tr>
+            <tr>
+              <td><b>CCA B.E. 2560 Sec. 15</b></td>
+              <td>Notice &amp; Takedown registry drops flagged RAG chunks (<code>doc_id</code> / <code>source_uri</code> / <code>phrase</code>) pre-LLM and alerts webhook.</td>
+              <td><code>POST /v1/admin/compliance/takedown</code></td>
+            </tr>
+            <tr>
+              <td><b>CCA B.E. 2560 Sec. 26</b></td>
+              <td>Traffic log captures User, OU, Key Prefix, Source IP, UTC + ICT time; <b>90-day min retention</b> (up to <b>730d / 2y</b> Legal Hold) + SHA-256 chain.</td>
+              <td><code>POST /v1/admin/compliance/legal-hold</code><br/><code>GET /v1/admin/compliance/verify-chain</code></td>
+            </tr>
+            <tr>
+              <td><b>Criminal Code Sec. 112 (มาตรา 112)</b></td>
+              <td>Fail-closed bidirectional (inbound + outbound) block on defamation, insult, or malicious threats against the Monarchy; preserves benign holiday/historical queries.</td>
+              <td><code>criminal_code_s112_strict</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- SECTION 1 -->
+      <section class="card" id="sec1">
+        <h2><span class="sec-tag sec-tag-go">Quickstart</span> 1. Local Docker / Colima Startup &amp; Health Check</h2>
+        <ul class="checklist">
+          <li><input type="checkbox" id="tgw-1" /><label for="tgw-1"><b>1.1 Run offline unit &amp; E2E suite (0 external dependencies):</b> Verify all 15 unit tests pass locally before containerizing.</label></li>
+          <li><input type="checkbox" id="tgw-2" /><label for="tgw-2"><b>1.2 Build &amp; start gateway container on Apple Silicon / Colima:</b> Purge any mismatched platform digest of <code>python:3.11-slim</code> and launch port <code>8000</code>.</label></li>
+          <li><input type="checkbox" id="tgw-3" /><label for="tgw-3"><b>1.3 Verify Web Console &amp; Swagger API:</b> Open <code>http://localhost:8000/</code> and <code>http://localhost:8000/docs</code>.</label></li>
+        </ul>
+
+        <div class="code-wrap">
+          <div class="code-head"><span>zsh — Run 15 unit/E2E tests locally</span><button class="copy-btn">Copy</button></div>
+          <pre>cd /path/to/thai-ai-gateway
+PYTHONPATH=src python3 -m unittest discover -s tests -v</pre>
+        </div>
+
+        <div class="code-wrap">
+          <div class="code-head"><span>zsh — Build &amp; run gateway with plain Docker (Colima safe)</span><button class="copy-btn">Copy</button></div>
+          <pre>cd /path/to/thai-ai-gateway
+cp -n .env.example .env
+colima start
+docker rmi -f python:3.11-slim || true
+docker build --pull -t thai-ai-gateway:latest . && \
+docker run --rm -p 8000:8000 --env-file .env --name thai-ai-gateway thai-ai-gateway:latest</pre>
+        </div>
+
+        <div class="code-wrap">
+          <div class="code-head"><span>zsh — Verify health &amp; readiness endpoints</span><button class="copy-btn">Copy</button></div>
+          <pre>curl -s http://localhost:8000/health && echo ""
+curl -s http://localhost:8000/ready && echo ""</pre>
+        </div>
+      </section>
+
+      <!-- SECTION 2 -->
+      <section class="card" id="sec2">
+        <h2><span class="sec-tag">Capability 1</span> 2. Customizing PII / PDPA Screening Rules</h2>
+        <p>Configure per-entity enforcement in <b>Tab 2 (PII / PDPA Policy)</b> or via REST API. Supported modes per entity: <code>mask_partial</code> (preserve domain or last 4 digits), <code>mask_full</code> (<code>[REDACTED_*]</code>), <code>block</code> (reject pre-egress), and <code>audit_only</code> (log without modifying).</p>
+        <ul class="checklist">
+          <li><input type="checkbox" id="tgw-4" /><label for="tgw-4"><b>2.1 Inspect current built-in + custom PII policy:</b> Confirm <code>THAI_NATIONAL_ID</code>, <code>THAI_MOBILE</code>, <code>EMAIL</code>, and <code>CREDIT_CARD</code> default to <code>mask_partial</code> while keys default to <code>block</code>.</label></li>
+          <li><input type="checkbox" id="tgw-5" /><label for="tgw-5"><b>2.2 Add a custom organization PII regex rule (example: Employee ID):</b> Create <code>EMP-\d{6}</code> preserving prefix <code>4</code> and suffix <code>2</code>.</label></li>
+        </ul>
+
+        <div class="code-wrap">
+          <div class="code-head"><span>zsh — View PII policy &amp; add custom partial-mask regex via Admin API</span><button class="copy-btn">Copy</button></div>
+          <pre>ADMIN_KEY="tgw-admin-change-me-in-prod"
+
+# 1. Inspect current PII policy
+curl -s -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/policy/pii | python3 -m json.tool
+
+# 2. Add custom Employee Code rule (EMP-123456 -> EMP-1***56)
+curl -s -X POST http://localhost:8000/v1/admin/policy/pii/custom \
+  -H "X-Admin-Key: ${ADMIN_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"EMP_CODE","pattern":"\\bEMP-\\d{6}\\b","action":"mask_partial","keep_prefix":4,"keep_suffix":2}'</pre>
+        </div>
+      </section>
+
+      <!-- SECTION 3 -->
+      <section class="card" id="sec3">
+        <h2><span class="sec-tag sec-tag-warn">Capability 2</span> 3. Thai Legal Compliance, Blacklist, Takedowns &amp; Audit Chain</h2>
+        <p>Manage custom keyword/regex blacklists, CCA Section 15 Notice &amp; Takedown items, and Section 26 SHA-256 tamper-evident traffic logs in <b>Tab 3 (Thai Law &amp; Takedowns)</b> or via API.</p>
+        <ul class="checklist">
+          <li><input type="checkbox" id="tgw-6" /><label for="tgw-6"><b>3.1 Add a custom blacklisted keyword or trade secret:</b> Test immediate blocking of organization-specific confidential codenames.</label></li>
+          <li><input type="checkbox" id="tgw-7" /><label for="tgw-7"><b>3.2 Register a CCA Sec. 15 Notice &amp; Takedown rule:</b> Suppress flagged phrases or RAG <code>doc_id</code> values immediately without rebuilding vector indexes.</label></li>
+          <li><input type="checkbox" id="tgw-8" /><label for="tgw-8"><b>3.3 Verify CCA Sec. 26 SHA-256 Audit Chain &amp; Legal Hold:</b> Confirm <code>valid: true</code> across all log rows and test extending retention up to 730 days (2 years).</label></li>
+        </ul>
+
+        <div class="code-wrap">
+          <div class="code-head"><span>zsh — Blacklist, Sec. 15 Takedown, Sec. 26 Chain Verify &amp; 2-Year Legal Hold</span><button class="copy-btn">Copy</button></div>
+          <pre>ADMIN_KEY="tgw-admin-change-me-in-prod"
+
+# 1. Add custom keyword blacklist
+curl -s -X POST http://localhost:8000/v1/admin/policy/blacklist \
+  -H "X-Admin-Key: ${ADMIN_KEY}" -H "Content-Type: application/json" \
+  -d '{"name":"codename_leak","pattern":"ProjectPhoenixSecret","category":"TRADE_SECRET","statute":"NDA_POLICY","action":"block"}'
+
+# 2. Register CCA Section 15 Notice &amp; Takedown
+curl -s -X POST http://localhost:8000/v1/admin/compliance/takedown \
+  -H "X-Admin-Key: ${ADMIN_KEY}" -H "Content-Type: application/json" \
+  -d '{"target_type":"doc_id","target_value":"flagged-doc-001","reason":"Court order / takedown notice"}'
+
+# 3. Verify SHA-256 Traffic Log Chain Integrity
+curl -s -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/compliance/verify-chain
+
+# 4. Apply 730-day (2-year) Legal Hold to a specific event_id
+# curl -s -X POST http://localhost:8000/v1/admin/compliance/legal-hold \
+#   -H "X-Admin-Key: ${ADMIN_KEY}" -H "Content-Type: application/json" \
+#   -d '{"event_id":"evt-REPLACE_ME","hold_days":730}'</pre>
+        </div>
+      </section>
+
+      <!-- SECTION 4 -->
+      <section class="card" id="sec4">
+        <h2><span class="sec-tag">Capability 3</span> 4. Virtual Key Brokering, User/OU Quotas &amp; FinOps</h2>
+        <p>Create Organizational Units (OUs), Users, and issue scoped virtual keys (<code>tgw_live_...</code>) in <b>Tab 4 (Keys, Quotas &amp; FinOps)</b>. Real upstream provider keys never leave the gateway.</p>
+        <ul class="checklist">
+          <li><input type="checkbox" id="tgw-9" /><label for="tgw-9"><b>4.1 Create an OU + User with token &amp; USD budgets:</b> Set separate User daily/monthly caps and OU shared caps.</label></li>
+          <li><input type="checkbox" id="tgw-10" /><label for="tgw-10"><b>4.2 Issue &amp; test a Virtual Key + inspect USD/THB FinOps CSV:</b> Confirm token counts, USD spend, and THB conversion update per User and per OU.</label></li>
+        </ul>
+
+        <div class="code-wrap">
+          <div class="code-head"><span>zsh — Create OU, User, Issue Virtual Key, and Fetch FinOps Report</span><button class="copy-btn">Copy</button></div>
+          <pre>ADMIN_KEY="tgw-admin-change-me-in-prod"
+
+curl -s -X POST http://localhost:8000/v1/admin/ous \
+  -H "X-Admin-Key: ${ADMIN_KEY}" -H "Content-Type: application/json" \
+  -d '{"ou_id":"ou-finance","name":"Finance & Treasury","daily_token_limit":200000,"monthly_token_limit":4000000,"daily_budget_usd":10.0,"monthly_budget_usd":150.0,"rpm_limit":60}'
+
+curl -s -X POST http://localhost:8000/v1/admin/users \
+  -H "X-Admin-Key: ${ADMIN_KEY}" -H "Content-Type: application/json" \
+  -d '{"user_id":"nida@corp.th","ou_id":"ou-finance","display_name":"Nida S.","daily_token_limit":50000,"monthly_token_limit":1000000,"daily_budget_usd":3.0,"monthly_budget_usd":40.0,"rpm_limit":30}'
+
+curl -s -X POST http://localhost:8000/v1/admin/keys \
+  -H "X-Admin-Key: ${ADMIN_KEY}" -H "Content-Type: application/json" \
+  -d '{"user_id":"nida@corp.th","label":"Nida Finance Copilot Key"}'
+
+# View FinOps summary (USD + THB) &amp; export CSV
+curl -s -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/finops/summary | python3 -m json.tool
+curl -s -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/finops/export.csv</pre>
+        </div>
+      </section>
+
+      <!-- SECTION 5 -->
+      <section class="card" id="sec5">
+        <h2><span class="sec-tag">Capability 4</span> 5. Tuning the 5-Stage Token Optimizer</h2>
+        <p>Inspect or adjust optimization parameters in <b>Tab 5 (Token Optimizer)</b> or via <code>/v1/admin/optimizer/config</code>. Every stage is strictly non-destructive to answer accuracy:</p>
+        <table>
+          <thead><tr><th>Stage</th><th>Technique</th><th>How Accuracy Is Preserved</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>ACL-Scoped Exact + Semantic Cache</td><td>Isolated by <code>(ou_id, acl_groups_hash, model)</code>; only serves deterministic requests (<code>temperature &lt;= 0.3</code>).</td></tr>
+            <tr><td>2</td><td>Lossless JSON &amp; Whitespace Compaction</td><td>Uses <code>json.loads</code> → compact <code>json.dumps</code> (exact semantic equivalence).</td></tr>
+            <tr><td>3</td><td>RAG Dedup &amp; Budget Pruning</td><td>Eliminates 80%+ duplicate text chunks first, then keeps highest-relevance chunks within budget.</td></tr>
+            <tr><td>4</td><td>Sliding-Window History Compression</td><td>Keeps system instructions and the latest 6 conversation turns verbatim; summarizes only stale middle turns.</td></tr>
+            <tr><td>5</td><td>Prompt Cache Checkpoint &amp; Auto-Model</td><td>Flags system prompts &ge; 1,024 tokens with Bedrock <code>cachePoint</code>; routes <code>model="auto"</code> based on prompt complexity.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- SECTION 6 -->
+      <section class="card" id="sec6">
+        <h2><span class="sec-tag">Production</span> 6. Commercial Scaling, Troubleshooting &amp; GitHub Push</h2>
+        <table>
+          <thead><tr><th>Issue</th><th>Cause</th><th>Resolution</th></tr></thead>
+          <tbody>
+            <tr><td><code>docker build</code> fails with <code>content digest not found</code></td><td>Colima cached <code>linux/amd64</code> base image from ECS builds.</td><td>Run <code>docker rmi -f python:3.11-slim &amp;&amp; docker build --pull -t thai-ai-gateway:latest .</code></td></tr>
+            <tr><td><code>unknown flag: --build</code> on <code>docker compose</code></td><td>Homebrew <code>docker</code> CLI lacks compose plugin.</td><td>Use plain <code>docker build</code> + <code>docker run</code>, or <code>brew install docker-compose</code>.</td></tr>
+            <tr><td>Admin Console returns 401 on tabs 2–5</td><td><code>X-Admin-Key</code> header does not match <code>ADMIN_API_KEY</code> in <code>.env</code>.</td><td>Copy <code>ADMIN_API_KEY</code> from <code>.env</code> into top-right input and click <b>Connect / Sync</b>.</td></tr>
+            <tr><td>Sim vs Live Bedrock / Cloudflare</td><td>Cloud credentials blank in <code>.env</code>.</td><td>Set AWS credentials / Cloudflare token in <code>.env</code> and restart container for live upstream calls.</td></tr>
+          </tbody>
+        </table>
+
+        <div class="callout callout-emerald">
+          <strong>Horizontal Multi-Replica Scaling Ready:</strong>
+          Kubernetes manifests + HPA (<code>2–12</code> replicas) live in <code>deploy/kubernetes/deployment.yaml</code> and the production AWS <code>ap-southeast-7</code> ECS/RDS/Redis/S3-Object-Lock guide is in <code>deploy/terraform/README.md</code>.
+        </div>
+
+        <div class="code-wrap">
+          <div class="code-head"><span>zsh — Publish commercial repository to GitHub (Skonph/thai-ai-gateway)</span><button class="copy-btn">Copy</button></div>
+          <pre>cd /path/to/thai-ai-gateway
+gh repo create Skonph/thai-ai-gateway \
+  --public \
+  --description "Commercial Thai Enterprise AI Security, Compliance (PDPA, CCA B.E. 2560, Sec. 112), FinOps Virtual Key Broker &amp; Token Optimizer Gateway." \
+  --source=. --remote=origin --push</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const KEY = "thai_ai_gateway_admin_guide_v1";
+    function loadChecks() {
+      let s = {};
+      try { s = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) {}
+      document.querySelectorAll('.checklist input[type="checkbox"]').forEach(cb => {
+        cb.checked = Boolean(s[cb.id]);
+        cb.closest("li").classList.toggle("done", cb.checked);
+        cb.addEventListener("change", () => {
+          cb.closest("li").classList.toggle("done", cb.checked);
+          const out = {};
+          document.querySelectorAll('.checklist input[type="checkbox"]').forEach(x => { if (x.checked) out[x.id] = true; });
+          try { localStorage.setItem(KEY, JSON.stringify(out)); } catch (e) {}
+          updateProg();
+        });
+      });
+      updateProg();
+    }
+    function updateProg() {
+      const all = document.querySelectorAll('.checklist input[type="checkbox"]');
+      const done = Array.from(all).filter(x => x.checked).length;
+      document.getElementById("progressText").textContent = `${done} / ${all.length}`;
+      document.getElementById("progressFill").style.width = all.length ? `${(done / all.length) * 100}%` : "0%";
+    }
+    function resetChecklist() {
+      if (!confirm("Reset all checklist progress?")) return;
+      try { localStorage.removeItem(KEY); } catch (e) {}
+      document.querySelectorAll('.checklist input[type="checkbox"]').forEach(x => { x.checked = false; x.closest("li").classList.remove("done"); });
+      updateProg();
+    }
+    document.querySelectorAll(".copy-btn").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const text = btn.closest(".code-wrap").querySelector("pre").textContent;
+        try { await navigator.clipboard.writeText(text); } catch (e) {}
+        const orig = btn.textContent;
+        btn.textContent = "Copied!"; btn.classList.add("copied");
+        setTimeout(() => { btn.textContent = orig; btn.classList.remove("copied"); }, 1300);
+      });
+    });
+    loadChecks();
+  </script>
+</body>
+</html>

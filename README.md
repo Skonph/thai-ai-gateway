@@ -50,14 +50,30 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
 ### Run Full Server + Admin Console (`http://localhost:8000`)
+
+**Option A — Plain Docker (Colima / Apple Silicon safe):**
 ```bash
-cp .env.example .env
+cp -n .env.example .env
+docker rmi -f python:3.11-slim || true
+docker build --pull -t thai-ai-gateway:latest . && \
+docker run --rm -p 8000:8000 --env-file .env --name thai-ai-gateway thai-ai-gateway:latest
+```
+
+**Option B — Docker Compose:**
+```bash
+cp -n .env.example .env
 docker compose up --build
 ```
 - Interactive Admin & Governance Console: `http://localhost:8000/`
 - Swagger OpenAPI Docs: `http://localhost:8000/docs`
 - Default demo virtual key (local non-prod): `tgw_live_demo0001_localdevonly`
 - Default `X-Admin-Key`: `tgw-admin-change-me-in-prod`
+
+---
+
+## Documentation & Verification Pack
+- **Interactive Admin Operational & Compliance Guide:** [`docs/Thai-AI-Gateway-Admin-Guide.html`](docs/Thai-AI-Gateway-Admin-Guide.html) (copy-paste CLI runbooks, checklist progress, Print/PDF export)
+- **20-Case UAT & Compliance Test Workbook (.xlsx):** [`docs/Thai-AI-Gateway-Test-Procedure.xlsx`](docs/Thai-AI-Gateway-Test-Procedure.xlsx) (auto-calculating scorecard, Status dropdowns, PDPA/CCA/Sec. 112/FinOps/Optimizer verification)
 
 ### Horizontal Scaling Reference
 - Kubernetes Deployment + HPA (`2–12` replicas): [`deploy/kubernetes/deployment.yaml`](deploy/kubernetes/deployment.yaml)
