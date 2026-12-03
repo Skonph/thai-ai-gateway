@@ -1,0 +1,53 @@
+{
+  "thb_per_usd": 34.5,
+  "models": {
+    "apac.amazon.nova-micro-v1:0": {
+      "provider": "bedrock",
+      "tier": "tier1",
+      "input_per_1m_usd": 0.035,
+      "output_per_1m_usd": 0.14
+    },
+    "apac.amazon.nova-lite-v1:0": {
+      "provider": "bedrock",
+      "tier": "tier1",
+      "input_per_1m_usd": 0.06,
+      "output_per_1m_usd": 0.24
+    },
+    "apac.amazon.nova-pro-v1:0": {
+      "provider": "bedrock",
+      "tier": "tier1",
+      "input_per_1m_usd": 0.80,
+      "output_per_1m_usd": 3.20
+    },
+    "global.anthropic.claude-haiku-4-5-20251001-v1:0": {
+      "provider": "bedrock",
+      "tier": "tier1",
+      "input_per_1m_usd": 0.80,
+      "output_per_1m_usd": 4.00
+    },
+    "global.anthropic.claude-sonnet-4-5-20250929-v1:0": {
+      "provider": "bedrock",
+      "tier": "tier1",
+      "input_per_1m_usd": 3.00,
+      "output_per_1m_usd": 15.00
+    },
+    "@cf/meta/llama-3.1-8b-instruct": {
+      "provider": "cloudflare",
+      "tier": "tier2",
+      "input_per_1m_usd": 0.02,
+      "output_per_1m_usd": 0.04
+    },
+    "gpt-4o-mini": {
+      "provider": "openai",
+      "tier": "tier2",
+      "input_per_1m_usd": 0.15,
+      "output_per_1m_usd": 0.60
+    },
+    "gpt-4o": {
+      "provider": "openai",
+      "tier": "tier2",
+      "input_per_1m_usd": 2.50,
+      "output_per_1m_usd": 10.00
+    }
+  }
+}

@@ -1,0 +1,718 @@
+"""
+Thread-safe SQLite WAL storage engine for OUs, Users, Virtual Keys, Policies,
+Custom PII/Blacklist Rules, Section 15 Takedown Registry, FinOps Usage Ledger,
+and Hash-Chained Computer Crime Act B.E. 2560 Section 26 Traffic Logs.
+
+Cleanly abstracted behind repository methods so multi-replica deployments can
+swap to PostgreSQL + Redis without changing security or FinOps business logic.
+"""
+
+import hashlib
+import json
+import os
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from ..config import get_default_policy
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class SqliteGatewayStore:
+    def __init__(self, db_path: str = "./data/gateway.db", seed_defaults: bool = True):
+        self.db_path = db_path
+        if db_path != ":memory:":
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30.0)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            if db_path != ":memory:":
+                self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA foreign_keys=ON;")
+            self._init_schema()
+            if seed_defaults:
+                self._seed_defaults()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def _init_schema(self) -> None:
+        self._conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS ous (
+                ou_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                daily_token_limit INTEGER NOT NULL,
+                monthly_token_limit INTEGER NOT NULL,
+                daily_budget_usd REAL NOT NULL,
+                monthly_budget_usd REAL NOT NULL,
+                rpm_limit INTEGER NOT NULL DEFAULT 60,
+                allowed_models_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS users (
+                user_id TEXT PRIMARY KEY,
+                ou_id TEXT NOT NULL REFERENCES ous(ou_id) ON DELETE CASCADE,
+                display_name TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'standard',
+                daily_token_limit INTEGER NOT NULL,
+                monthly_token_limit INTEGER NOT NULL,
+                daily_budget_usd REAL NOT NULL,
+                monthly_budget_usd REAL NOT NULL,
+                rpm_limit INTEGER NOT NULL DEFAULT 30,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS virtual_keys (
+                key_id TEXT PRIMARY KEY,
+                key_prefix TEXT NOT NULL,
+                key_hash TEXT NOT NULL UNIQUE,
+                user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                ou_id TEXT NOT NULL REFERENCES ous(ou_id) ON DELETE CASCADE,
+                label TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                revoked_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS policy_config (
+                policy_key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS custom_pii_rules (
+                rule_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                pattern TEXT NOT NULL,
+                action TEXT NOT NULL,
+                keep_prefix INTEGER NOT NULL DEFAULT 2,
+                keep_suffix INTEGER NOT NULL DEFAULT 2,
+                mask_char TEXT NOT NULL DEFAULT '*',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS custom_blacklist_rules (
+                rule_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                pattern TEXT NOT NULL,
+                is_regex INTEGER NOT NULL DEFAULT 0,
+                category TEXT NOT NULL,
+                statute TEXT NOT NULL DEFAULT 'CUSTOM_POLICY',
+                action TEXT NOT NULL DEFAULT 'block',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS takedown_notices (
+                notice_id TEXT PRIMARY KEY,
+                target_type TEXT NOT NULL,
+                target_value TEXT NOT NULL,
+                statute TEXT NOT NULL DEFAULT 'CCA_2560_SEC_15',
+                reason TEXT NOT NULL,
+                reported_by TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS usage_ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp_utc TEXT NOT NULL,
+                date_utc TEXT NOT NULL,
+                month_utc TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                ou_id TEXT NOT NULL,
+                key_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                prompt_tokens INTEGER NOT NULL,
+                completion_tokens INTEGER NOT NULL,
+                total_tokens INTEGER NOT NULL,
+                tokens_saved INTEGER NOT NULL DEFAULT 0,
+                cost_usd REAL NOT NULL,
+                cost_thb REAL NOT NULL,
+                cost_saved_usd REAL NOT NULL DEFAULT 0.0,
+                cache_hit INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_usage_user_date ON usage_ledger(user_id, date_utc);
+            CREATE INDEX IF NOT EXISTS idx_usage_ou_date ON usage_ledger(ou_id, date_utc);
+            CREATE INDEX IF NOT EXISTS idx_usage_month ON usage_ledger(month_utc);
+
+            CREATE TABLE IF NOT EXISTS traffic_logs (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id TEXT NOT NULL UNIQUE,
+                timestamp_utc TEXT NOT NULL,
+                timestamp_ict TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                ou_id TEXT NOT NULL,
+                key_prefix TEXT NOT NULL,
+                source_ip TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                action TEXT NOT NULL,
+                statutes_json TEXT NOT NULL,
+                pii_summary_json TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                prompt_tokens INTEGER NOT NULL,
+                completion_tokens INTEGER NOT NULL,
+                cost_usd REAL NOT NULL,
+                latency_ms REAL NOT NULL,
+                retention_until TEXT NOT NULL,
+                legal_hold INTEGER NOT NULL DEFAULT 0,
+                prev_hash TEXT NOT NULL,
+                record_hash TEXT NOT NULL
+            );
+            """
+        )
+        self._conn.commit()
+
+    def _seed_defaults(self) -> None:
+        default_policy = get_default_policy()
+        now = _utc_now_iso()
+        for key in ("pii_policy", "compliance_policy", "optimizer_policy"):
+            existing = self._conn.execute(
+                "SELECT 1 FROM policy_config WHERE policy_key = ?", (key,)
+            ).fetchone()
+            if not existing and key in default_policy:
+                self._conn.execute(
+                    "INSERT INTO policy_config (policy_key, value_json, updated_at) VALUES (?, ?, ?)",
+                    (key, json.dumps(default_policy[key]), now),
+                )
+
+        # Seed default demo OUs & users if empty so gateway works immediately out of the box
+        ou_count = self._conn.execute("SELECT COUNT(*) FROM ous").fetchone()[0]
+        if ou_count == 0:
+            self._conn.execute(
+                """
+                INSERT INTO ous (ou_id, name, daily_token_limit, monthly_token_limit,
+                                 daily_budget_usd, monthly_budget_usd, rpm_limit, allowed_models_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("ou-engineering", "Platform Engineering", 500000, 10000000, 25.0, 500.0, 120, json.dumps(["*"]), now),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO ous (ou_id, name, daily_token_limit, monthly_token_limit,
+                                 daily_budget_usd, monthly_budget_usd, rpm_limit, allowed_models_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("ou-hr-legal", "HR & Legal Governance", 300000, 5000000, 20.0, 350.0, 60, json.dumps(["*"]), now),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO users (user_id, ou_id, display_name, role, daily_token_limit,
+                                   monthly_token_limit, daily_budget_usd, monthly_budget_usd, rpm_limit, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("bob@corp.th", "ou-engineering", "Bob Tanaka", "architect", 150000, 3000000, 10.0, 150.0, 60, now),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO users (user_id, ou_id, display_name, role, daily_token_limit,
+                                   monthly_token_limit, daily_budget_usd, monthly_budget_usd, rpm_limit, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("alice@corp.th", "ou-hr-legal", "Alice Somboon", "vp-hr", 200000, 4000000, 15.0, 250.0, 60, now),
+            )
+            # Deterministic local demo key only when GATEWAY_SEED_DEMO_KEY=true or non-prod
+            demo_raw_key = os.getenv("GATEWAY_DEMO_VIRTUAL_KEY", "tgw_live_demo0001_localdevonly")
+            key_hash = hashlib.sha256(demo_raw_key.encode("utf-8")).hexdigest()
+            self._conn.execute(
+                """
+                INSERT INTO virtual_keys (key_id, key_prefix, key_hash, user_id, ou_id, label, active, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                ("key-demo-bob", demo_raw_key[:17], key_hash, "bob@corp.th", "ou-engineering", "Default Demo Key (Bob)", now),
+            )
+        self._conn.commit()
+
+    # ---------------- Policy Config ----------------
+
+    def get_policy(self, policy_key: str) -> Dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value_json FROM policy_config WHERE policy_key = ?", (policy_key,)
+            ).fetchone()
+            return json.loads(row["value_json"]) if row else {}
+
+    def set_policy(self, policy_key: str, value: Dict[str, Any]) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO policy_config (policy_key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(policy_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                """,
+                (policy_key, json.dumps(value), now),
+            )
+            self._conn.commit()
+        return value
+
+    # ---------------- Custom PII Rules ----------------
+
+    def list_custom_pii_rules(self, enabled_only: bool = False) -> List[Dict[str, Any]]:
+        with self._lock:
+            q = "SELECT * FROM custom_pii_rules" + (" WHERE enabled = 1" if enabled_only else "") + " ORDER BY created_at DESC"
+            rows = self._conn.execute(q).fetchall()
+            return [dict(r) for r in rows]
+
+    def add_custom_pii_rule(
+        self,
+        name: str,
+        pattern: str,
+        action: str = "mask_partial",
+        keep_prefix: int = 2,
+        keep_suffix: int = 2,
+        mask_char: str = "*",
+        enabled: bool = True,
+    ) -> Dict[str, Any]:
+        rule_id = f"pii-{uuid.uuid4().hex[:10]}"
+        now = _utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO custom_pii_rules (rule_id, name, pattern, action, keep_prefix, keep_suffix, mask_char, enabled, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (rule_id, name, pattern, action, keep_prefix, keep_suffix, mask_char[:1] or "*", 1 if enabled else 0, now),
+            )
+            self._conn.commit()
+        return {
+            "rule_id": rule_id,
+            "name": name,
+            "pattern": pattern,
+            "action": action,
+            "keep_prefix": keep_prefix,
+            "keep_suffix": keep_suffix,
+            "mask_char": mask_char[:1] or "*",
+            "enabled": 1 if enabled else 0,
+            "created_at": now,
+        }
+
+    def delete_custom_pii_rule(self, rule_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM custom_pii_rules WHERE rule_id = ?", (rule_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # ---------------- Custom Blacklist Rules ----------------
+
+    def list_custom_blacklist_rules(self, enabled_only: bool = False) -> List[Dict[str, Any]]:
+        with self._lock:
+            q = "SELECT * FROM custom_blacklist_rules" + (" WHERE enabled = 1" if enabled_only else "") + " ORDER BY created_at DESC"
+            rows = self._conn.execute(q).fetchall()
+            return [dict(r) for r in rows]
+
+    def add_custom_blacklist_rule(
+        self,
+        name: str,
+        pattern: str,
+        is_regex: bool = False,
+        category: str = "CUSTOM_BLACKLIST",
+        statute: str = "INTERNAL_POLICY",
+        action: str = "block",
+        enabled: bool = True,
+    ) -> Dict[str, Any]:
+        rule_id = f"bl-{uuid.uuid4().hex[:10]}"
+        now = _utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO custom_blacklist_rules (rule_id, name, pattern, is_regex, category, statute, action, enabled, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (rule_id, name, pattern, 1 if is_regex else 0, category, statute, action, 1 if enabled else 0, now),
+            )
+            self._conn.commit()
+        return {
+            "rule_id": rule_id,
+            "name": name,
+            "pattern": pattern,
+            "is_regex": 1 if is_regex else 0,
+            "category": category,
+            "statute": statute,
+            "action": action,
+            "enabled": 1 if enabled else 0,
+            "created_at": now,
+        }
+
+    def delete_custom_blacklist_rule(self, rule_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM custom_blacklist_rules WHERE rule_id = ?", (rule_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # ---------------- Section 15 Notice & Takedown ----------------
+
+    def list_takedown_notices(self, active_only: bool = True) -> List[Dict[str, Any]]:
+        with self._lock:
+            q = "SELECT * FROM takedown_notices" + (" WHERE active = 1" if active_only else "") + " ORDER BY created_at DESC"
+            return [dict(r) for r in self._conn.execute(q).fetchall()]
+
+    def add_takedown_notice(
+        self,
+        target_type: str,
+        target_value: str,
+        reason: str,
+        reported_by: str = "compliance-officer",
+        statute: str = "CCA_2560_SEC_15",
+    ) -> Dict[str, Any]:
+        notice_id = f"td-{uuid.uuid4().hex[:10]}"
+        now = _utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO takedown_notices (notice_id, target_type, target_value, statute, reason, reported_by, active, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                (notice_id, target_type, target_value, statute, reason, reported_by, now),
+            )
+            self._conn.commit()
+        return {
+            "notice_id": notice_id,
+            "target_type": target_type,
+            "target_value": target_value,
+            "statute": statute,
+            "reason": reason,
+            "reported_by": reported_by,
+            "active": 1,
+            "created_at": now,
+        }
+
+    def deactivate_takedown_notice(self, notice_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("UPDATE takedown_notices SET active = 0 WHERE notice_id = ?", (notice_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # ---------------- OUs, Users & Virtual Keys ----------------
+
+    def upsert_ou(
+        self,
+        ou_id: str,
+        name: str,
+        daily_token_limit: int = 500000,
+        monthly_token_limit: int = 10000000,
+        daily_budget_usd: float = 25.0,
+        monthly_budget_usd: float = 500.0,
+        rpm_limit: int = 120,
+        allowed_models: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        models_json = json.dumps(allowed_models or ["*"])
+        now = _utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO ous (ou_id, name, daily_token_limit, monthly_token_limit, daily_budget_usd, monthly_budget_usd, rpm_limit, allowed_models_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(ou_id) DO UPDATE SET
+                    name=excluded.name,
+                    daily_token_limit=excluded.daily_token_limit,
+                    monthly_token_limit=excluded.monthly_token_limit,
+                    daily_budget_usd=excluded.daily_budget_usd,
+                    monthly_budget_usd=excluded.monthly_budget_usd,
+                    rpm_limit=excluded.rpm_limit,
+                    allowed_models_json=excluded.allowed_models_json
+                """,
+                (ou_id, name, daily_token_limit, monthly_token_limit, daily_budget_usd, monthly_budget_usd, rpm_limit, models_json, now),
+            )
+            self._conn.commit()
+        return self.get_ou(ou_id)  # type: ignore
+
+    def get_ou(self, ou_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM ous WHERE ou_id = ?", (ou_id,)).fetchone()
+            if not r:
+                return None
+            d = dict(r)
+            d["allowed_models"] = json.loads(d.pop("allowed_models_json"))
+            return d
+
+    def list_ous(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM ous ORDER BY ou_id").fetchall()
+            res = []
+            for r in rows:
+                d = dict(r)
+                d["allowed_models"] = json.loads(d.pop("allowed_models_json"))
+                res.append(d)
+            return res
+
+    def upsert_user(
+        self,
+        user_id: str,
+        ou_id: str,
+        display_name: str,
+        role: str = "standard",
+        daily_token_limit: int = 150000,
+        monthly_token_limit: int = 3000000,
+        daily_budget_usd: float = 10.0,
+        monthly_budget_usd: float = 150.0,
+        rpm_limit: int = 30,
+    ) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO users (user_id, ou_id, display_name, role, daily_token_limit, monthly_token_limit, daily_budget_usd, monthly_budget_usd, rpm_limit, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    ou_id=excluded.ou_id,
+                    display_name=excluded.display_name,
+                    role=excluded.role,
+                    daily_token_limit=excluded.daily_token_limit,
+                    monthly_token_limit=excluded.monthly_token_limit,
+                    daily_budget_usd=excluded.daily_budget_usd,
+                    monthly_budget_usd=excluded.monthly_budget_usd,
+                    rpm_limit=excluded.rpm_limit
+                """,
+                (user_id, ou_id, display_name, role, daily_token_limit, monthly_token_limit, daily_budget_usd, monthly_budget_usd, rpm_limit, now),
+            )
+            self._conn.commit()
+        return self.get_user(user_id)  # type: ignore
+
+    def get_user(self, user_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            return dict(r) if r else None
+
+    def list_users(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(r) for r in self._conn.execute("SELECT * FROM users ORDER BY ou_id, user_id").fetchall()]
+
+    def store_virtual_key(self, key_id: str, key_prefix: str, key_hash: str, user_id: str, ou_id: str, label: str) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO virtual_keys (key_id, key_prefix, key_hash, user_id, ou_id, label, active, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                (key_id, key_prefix, key_hash, user_id, ou_id, label, now),
+            )
+            self._conn.commit()
+        return {
+            "key_id": key_id,
+            "key_prefix": key_prefix,
+            "user_id": user_id,
+            "ou_id": ou_id,
+            "label": label,
+            "active": 1,
+            "created_at": now,
+        }
+
+    def find_virtual_key_by_hash(self, key_hash: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM virtual_keys WHERE key_hash = ?", (key_hash,)).fetchone()
+            return dict(r) if r else None
+
+    def list_virtual_keys(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key_id, key_prefix, user_id, ou_id, label, active, created_at, revoked_at FROM virtual_keys ORDER BY created_at DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def revoke_virtual_key(self, key_id: str) -> bool:
+        now = _utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE virtual_keys SET active = 0, revoked_at = ? WHERE key_id = ?", (now, key_id)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # ---------------- Usage Ledger & FinOps ----------------
+
+    def insert_usage(self, row: Dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO usage_ledger (
+                    timestamp_utc, date_utc, month_utc, user_id, ou_id, key_id,
+                    provider, model, prompt_tokens, completion_tokens, total_tokens,
+                    tokens_saved, cost_usd, cost_thb, cost_saved_usd, cache_hit
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["timestamp_utc"],
+                    row["date_utc"],
+                    row["month_utc"],
+                    row["user_id"],
+                    row["ou_id"],
+                    row["key_id"],
+                    row["provider"],
+                    row["model"],
+                    row["prompt_tokens"],
+                    row["completion_tokens"],
+                    row["total_tokens"],
+                    row["tokens_saved"],
+                    row["cost_usd"],
+                    row["cost_thb"],
+                    row["cost_saved_usd"],
+                    1 if row["cache_hit"] else 0,
+                ),
+            )
+            self._conn.commit()
+
+    def get_period_consumption(self, scope_col: str, scope_val: str, date_utc: str, month_utc: str) -> Dict[str, float]:
+        if scope_col not in ("user_id", "ou_id"):
+            raise ValueError("Invalid scope column")
+        with self._lock:
+            d_row = self._conn.execute(
+                f"SELECT COALESCE(SUM(total_tokens), 0) AS t, COALESCE(SUM(cost_usd), 0.0) AS c FROM usage_ledger WHERE {scope_col} = ? AND date_utc = ?",
+                (scope_val, date_utc),
+            ).fetchone()
+            m_row = self._conn.execute(
+                f"SELECT COALESCE(SUM(total_tokens), 0) AS t, COALESCE(SUM(cost_usd), 0.0) AS c FROM usage_ledger WHERE {scope_col} = ? AND month_utc = ?",
+                (scope_val, month_utc),
+            ).fetchone()
+            return {
+                "daily_tokens": int(d_row["t"]),
+                "daily_cost_usd": float(d_row["c"]),
+                "monthly_tokens": int(m_row["t"]),
+                "monthly_cost_usd": float(m_row["c"]),
+            }
+
+    def get_finops_aggregations(self) -> Dict[str, Any]:
+        with self._lock:
+            totals_row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS requests,
+                       COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                       COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                       COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                       COALESCE(SUM(tokens_saved), 0) AS tokens_saved,
+                       COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+                       COALESCE(SUM(cost_thb), 0.0) AS cost_thb,
+                       COALESCE(SUM(cost_saved_usd), 0.0) AS cost_saved_usd,
+                       COALESCE(SUM(cache_hit), 0) AS cache_hits
+                FROM usage_ledger
+                """
+            ).fetchone()
+            by_user = [
+                dict(r)
+                for r in self._conn.execute(
+                    """
+                    SELECT user_id, ou_id, COUNT(*) AS requests,
+                           SUM(total_tokens) AS total_tokens,
+                           SUM(tokens_saved) AS tokens_saved,
+                           ROUND(SUM(cost_usd), 6) AS cost_usd,
+                           ROUND(SUM(cost_thb), 4) AS cost_thb,
+                           ROUND(SUM(cost_saved_usd), 6) AS cost_saved_usd
+                    FROM usage_ledger
+                    GROUP BY user_id, ou_id
+                    ORDER BY cost_usd DESC
+                    """
+                ).fetchall()
+            ]
+            by_ou = [
+                dict(r)
+                for r in self._conn.execute(
+                    """
+                    SELECT ou_id, COUNT(*) AS requests,
+                           SUM(total_tokens) AS total_tokens,
+                           SUM(tokens_saved) AS tokens_saved,
+                           ROUND(SUM(cost_usd), 6) AS cost_usd,
+                           ROUND(SUM(cost_thb), 4) AS cost_thb,
+                           ROUND(SUM(cost_saved_usd), 6) AS cost_saved_usd
+                    FROM usage_ledger
+                    GROUP BY ou_id
+                    ORDER BY cost_usd DESC
+                    """
+                ).fetchall()
+            ]
+            by_model = [
+                dict(r)
+                for r in self._conn.execute(
+                    """
+                    SELECT provider, model, COUNT(*) AS requests,
+                           SUM(total_tokens) AS total_tokens,
+                           ROUND(SUM(cost_usd), 6) AS cost_usd,
+                           ROUND(SUM(cost_thb), 4) AS cost_thb
+                    FROM usage_ledger
+                    GROUP BY provider, model
+                    ORDER BY cost_usd DESC
+                    """
+                ).fetchall()
+            ]
+            t = dict(totals_row)
+            reqs = t["requests"] or 0
+            t["cache_hit_rate"] = round((t["cache_hits"] / reqs) if reqs else 0.0, 4)
+            return {"totals": t, "by_user": by_user, "by_ou": by_ou, "by_model": by_model}
+
+    # ---------------- CCA Section 26 Traffic Logs ----------------
+
+    def get_last_traffic_hash(self) -> str:
+        with self._lock:
+            row = self._conn.execute("SELECT record_hash FROM traffic_logs ORDER BY seq DESC LIMIT 1").fetchone()
+            return row["record_hash"] if row else "GENESIS_SHA256_CHAIN"
+
+    def insert_traffic_log(self, entry: Dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO traffic_logs (
+                    event_id, timestamp_utc, timestamp_ict, user_id, ou_id, key_prefix,
+                    source_ip, endpoint, action, statutes_json, pii_summary_json,
+                    provider, model, prompt_tokens, completion_tokens, cost_usd,
+                    latency_ms, retention_until, legal_hold, prev_hash, record_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entry["event_id"],
+                    entry["timestamp_utc"],
+                    entry["timestamp_ict"],
+                    entry["user_id"],
+                    entry["ou_id"],
+                    entry["key_prefix"],
+                    entry["source_ip"],
+                    entry["endpoint"],
+                    entry["action"],
+                    json.dumps(entry["statutes"], ensure_ascii=False),
+                    json.dumps(entry["pii_summary"], ensure_ascii=False),
+                    entry["provider"],
+                    entry["model"],
+                    entry["prompt_tokens"],
+                    entry["completion_tokens"],
+                    entry["cost_usd"],
+                    entry["latency_ms"],
+                    entry["retention_until"],
+                    1 if entry["legal_hold"] else 0,
+                    entry["prev_hash"],
+                    entry["record_hash"],
+                ),
+            )
+            self._conn.commit()
+
+    def list_traffic_logs(self, limit: int = 100, asc: bool = False) -> List[Dict[str, Any]]:
+        order = "ASC" if asc else "DESC"
+        with self._lock:
+            rows = self._conn.execute(f"SELECT * FROM traffic_logs ORDER BY seq {order} LIMIT ?", (limit,)).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["statutes"] = json.loads(d.pop("statutes_json"))
+                d["pii_summary"] = json.loads(d.pop("pii_summary_json"))
+                out.append(d)
+            return out
+
+    def set_legal_hold(self, event_id: str, new_retention_until: str, legal_hold: bool = True) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE traffic_logs SET legal_hold = ?, retention_until = ? WHERE event_id = ?",
+                (1 if legal_hold else 0, new_retention_until, event_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0

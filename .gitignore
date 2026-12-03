@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Local runtime state / DBs
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+data/
+.env
+.env.local
+
+# IDEs & OS
+.DS_Store
+.vscode/
+.idea/
+
+# Terraform
+.terraform/
+*.tfstate*
+*.tfvars
+!*.tfvars.example

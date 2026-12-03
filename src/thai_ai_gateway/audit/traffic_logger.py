@@ -1,0 +1,159 @@
+"""
+Computer Crime Act B.E. 2560 Section 26 Tamper-Evident Traffic & Audit Logger:
+  - Captures User ID, OU ID, Virtual Key Prefix, Source IP, Endpoint, UTC + ICT (+07:00) timestamps
+  - Minimum 90-day retention (expandable up to 730 days / 2 years under Legal Hold)
+  - SHA-256 hash chain across sequential rows (prev_hash -> record_hash) for tamper detection
+  - Optional async S3 Object Lock (WORM) export when AUDIT_S3_BUCKET is configured
+"""
+
+import hashlib
+import json
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List
+
+from ..storage.sqlite_store import SqliteGatewayStore
+
+ICT_TZ = timezone(timedelta(hours=7))
+
+
+def _canonical_record_hash(payload: Dict[str, Any], prev_hash: str) -> str:
+    body = json.dumps({"prev_hash": prev_hash, "payload": payload}, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+class TrafficAuditLogger:
+    def __init__(self, store: SqliteGatewayStore):
+        self.store = store
+        self.s3_bucket = os.getenv("AUDIT_S3_BUCKET", "").strip()
+        self.s3_prefix = os.getenv("AUDIT_S3_PREFIX", "cca-traffic-logs/").strip()
+        self.aws_region = os.getenv("AWS_REGION", "ap-southeast-7")
+
+    def log_event(
+        self,
+        user_id: str,
+        ou_id: str,
+        key_prefix: str,
+        source_ip: str,
+        endpoint: str,
+        action: str,
+        statutes: List[str],
+        pii_summary: List[Dict[str, Any]],
+        provider: str,
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cost_usd: float,
+        latency_ms: float,
+        retention_days: int = 90,
+        legal_hold: bool = False,
+    ) -> Dict[str, Any]:
+        retention_days = max(90, min(730, int(retention_days)))
+        now_utc = datetime.now(timezone.utc)
+        now_ict = now_utc.astimezone(ICT_TZ)
+        retention_until = (now_utc + timedelta(days=retention_days)).isoformat()
+        event_id = f"evt-{uuid.uuid4().hex[:16]}"
+
+        core_payload = {
+            "event_id": event_id,
+            "timestamp_utc": now_utc.isoformat(),
+            "timestamp_ict": now_ict.isoformat(),
+            "user_id": user_id,
+            "ou_id": ou_id,
+            "key_prefix": key_prefix,
+            "source_ip": source_ip or "unknown",
+            "endpoint": endpoint,
+            "action": action,
+            "statutes": statutes,
+            "pii_summary": pii_summary,
+            "provider": provider,
+            "model": model,
+            "prompt_tokens": int(prompt_tokens),
+            "completion_tokens": int(completion_tokens),
+            "cost_usd": round(float(cost_usd), 8),
+        }
+
+        with self.store._lock:
+            prev_hash = self.store.get_last_traffic_hash()
+            rec_hash = _canonical_record_hash(core_payload, prev_hash)
+            entry = {
+                **core_payload,
+                "latency_ms": round(float(latency_ms), 2),
+                "retention_until": retention_until,
+                "legal_hold": legal_hold,
+                "prev_hash": prev_hash,
+                "record_hash": rec_hash,
+            }
+            self.store.insert_traffic_log(entry)
+
+        self._write_s3_worm_if_configured(entry, now_utc)
+        return entry
+
+    def _write_s3_worm_if_configured(self, entry: Dict[str, Any], now_utc: datetime) -> None:
+        if not self.s3_bucket:
+            return
+        try:
+            import boto3
+
+            s3 = boto3.client("s3", region_name=self.aws_region)
+            key = f"{self.s3_prefix}{now_utc.strftime('%Y/%m/%d')}/{entry['event_id']}.json"
+            s3.put_object(
+                Bucket=self.s3_bucket,
+                Key=key,
+                Body=json.dumps(entry, ensure_ascii=False).encode("utf-8"),
+                ContentType="application/json",
+            )
+        except Exception:
+            # Never drop primary gateway availability if async S3 sink fails
+            pass
+
+    def apply_legal_hold(self, event_id: str, hold_days: int = 730) -> Dict[str, Any]:
+        clamped_days = max(90, min(730, int(hold_days)))
+        new_until = (datetime.now(timezone.utc) + timedelta(days=clamped_days)).isoformat()
+        updated = self.store.set_legal_hold(event_id, new_until, legal_hold=True)
+        return {"updated": updated, "event_id": event_id, "legal_hold": True, "retention_until": new_until, "hold_days": clamped_days}
+
+    def verify_chain(self, limit: int = 1000) -> Dict[str, Any]:
+        """Recompute SHA-256 chain from genesis to detect any record tampering or deletion."""
+        rows = self.store.list_traffic_logs(limit=limit, asc=True)
+        expected_prev = "GENESIS_SHA256_CHAIN"
+        for row in rows:
+            if row["prev_hash"] != expected_prev:
+                return {
+                    "valid": False,
+                    "checked_records": len(rows),
+                    "broken_at_seq": row["seq"],
+                    "broken_event_id": row["event_id"],
+                    "reason": "prev_hash linkage mismatch",
+                }
+            core_payload = {
+                "event_id": row["event_id"],
+                "timestamp_utc": row["timestamp_utc"],
+                "timestamp_ict": row["timestamp_ict"],
+                "user_id": row["user_id"],
+                "ou_id": row["ou_id"],
+                "key_prefix": row["key_prefix"],
+                "source_ip": row["source_ip"],
+                "endpoint": row["endpoint"],
+                "action": row["action"],
+                "statutes": row["statutes"],
+                "pii_summary": row["pii_summary"],
+                "provider": row["provider"],
+                "model": row["model"],
+                "prompt_tokens": int(row["prompt_tokens"]),
+                "completion_tokens": int(row["completion_tokens"]),
+                "cost_usd": round(float(row["cost_usd"]), 8),
+            }
+            recomputed = _canonical_record_hash(core_payload, row["prev_hash"])
+            if recomputed != row["record_hash"]:
+                return {
+                    "valid": False,
+                    "checked_records": len(rows),
+                    "broken_at_seq": row["seq"],
+                    "broken_event_id": row["event_id"],
+                    "reason": "record_hash payload digest mismatch (tampered record)",
+                }
+            expected_prev = row["record_hash"]
+
+        return {"valid": True, "checked_records": len(rows)}

@@ -1,0 +1,40 @@
+services:
+  thai-ai-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: thai-ai-gateway
+    ports:
+      - "8000:8000"
+    environment:
+      - ADMIN_API_KEY=${ADMIN_API_KEY:-tgw-admin-change-me-in-prod}
+      - AWS_REGION=${AWS_REGION:-ap-southeast-7}
+      - BEDROCK_MODEL_ID=${BEDROCK_MODEL_ID:-apac.amazon.nova-lite-v1:0}
+      - BEDROCK_DEMO_FALLBACK=${BEDROCK_DEMO_FALLBACK:-true}
+      - CLOUDFLARE_ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID:-}
+      - CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - GATEWAY_DB_PATH=/app/data/gateway.db
+    volumes:
+      - gateway_data:/app/data
+    restart: unless-stopped
+
+  # Optional multi-replica backing stores for horizontal scaling (start with: docker compose --profile scale up)
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["scale"]
+    environment:
+      POSTGRES_DB: thai_ai_gateway
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["scale"]
+    command: redis-server --appendonly yes
+
+volumes:
+  gateway_data:
+  pg_data:

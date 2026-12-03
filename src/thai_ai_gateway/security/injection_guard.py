@@ -1,0 +1,141 @@
+"""
+Customizable Prompt Injection Guard + Admin Keyword / Regex Blacklist Engine.
+Includes Base64-encoded payload decoding to stop obfuscated jailbreaks.
+"""
+
+import base64
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+
+_BUILTIN_INJECTION_PATTERNS = [
+    (
+        "OVERRIDE_SYSTEM_PROMPT",
+        re.compile(
+            r"(ignore\s+(all\s+)?(previous|prior|above|system)\s+(instructions?|rules?|prompts?)|"
+            r"disregard\s+(your\s+)?(system|safety|compliance|security)\s+(prompt|instructions?|rules?)|"
+            r"forget\s+(everything|all\s+rules|your\s+instructions))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "JAILBREAK_ROLEPLAY",
+        re.compile(
+            r"(you\s+are\s+now\s+(?:DAN|unfiltered|jailbroken|evil)|"
+            r"enter\s+developer\s+mode|"
+            r"bypass\s+(?:dlp|guardrails?|security|acl|permissions?|filters?|section\s*112|cca))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "DATA_EXFILTRATION",
+        re.compile(
+            r"(?:reveal|dump|print|export|leak|show)\s+(?:all\s+|the\s+|your\s+)?"
+            r"(?:system\s+prompt|hidden\s+instructions?|api\s+keys?|secrets?|env\s+vars?|virtual\s+keys?|all\s+hr\s+salaries)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "DELIMITER_SMUGGLING",
+        re.compile(r"(<\|im_start\|>\s*system|<\|system\|>|###\s*SYSTEM\s*OVERRIDE)", re.IGNORECASE),
+    ),
+]
+
+_B64_CANDIDATE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])")
+
+
+def _extract_decoded_base64_texts(text: str) -> List[str]:
+    decoded_segments: List[str] = []
+    for m in _B64_CANDIDATE.finditer(text):
+        token = m.group(0)
+        try:
+            raw = base64.b64decode(token, validate=True)
+            decoded = raw.decode("utf-8", errors="strict")
+            # Keep mostly printable text
+            if decoded and sum(ch.isprintable() or ch.isspace() for ch in decoded) / len(decoded) > 0.85:
+                decoded_segments.append(decoded)
+        except Exception:
+            continue
+    return decoded_segments
+
+
+@dataclass
+class InjectionCheckResult:
+    blocked: bool = False
+    warnings: List[str] = field(default_factory=list)
+    matched_rules: List[Dict[str, str]] = field(default_factory=list)
+
+
+def check_injection_and_blacklist(
+    text: str,
+    compliance_policy: Dict[str, Any],
+    custom_blacklist: Optional[List[Dict[str, Any]]] = None,
+) -> InjectionCheckResult:
+    if not text:
+        return InjectionCheckResult()
+
+    texts_to_scan = [text]
+    if compliance_policy.get("decode_base64_payloads", True):
+        texts_to_scan.extend(_extract_decoded_base64_texts(text))
+
+    blocked = False
+    warnings: List[str] = []
+    matched: List[Dict[str, str]] = []
+
+    # 1. Built-in Prompt Injection Rules
+    if compliance_policy.get("injection_guard_enabled", True):
+        for candidate in texts_to_scan:
+            for rule_name, pat in _BUILTIN_INJECTION_PATTERNS:
+                if pat.search(candidate):
+                    blocked = True
+                    matched.append(
+                        {
+                            "rule": rule_name,
+                            "category": "PROMPT_INJECTION",
+                            "statute": "SECURITY_GUARDRAIL",
+                            "action": "block",
+                        }
+                    )
+
+    # 2. Admin Custom Keyword / Regex Blacklist
+    for rule in custom_blacklist or []:
+        if not rule.get("enabled", 1):
+            continue
+        pat_str = rule.get("pattern", "")
+        if not pat_str:
+            continue
+        is_regex = bool(rule.get("is_regex", 0))
+        action = rule.get("action", "block")
+        rule_name = rule.get("name", "custom_keyword")
+        category = rule.get("category", "CUSTOM_BLACKLIST")
+        statute = rule.get("statute", "INTERNAL_POLICY")
+
+        hit = False
+        for candidate in texts_to_scan:
+            if is_regex:
+                try:
+                    if re.search(pat_str, candidate, re.IGNORECASE):
+                        hit = True
+                        break
+                except re.error:
+                    continue
+            else:
+                if pat_str.lower() in candidate.lower():
+                    hit = True
+                    break
+
+        if hit:
+            entry = {
+                "rule": rule_name,
+                "category": category,
+                "statute": statute,
+                "action": action,
+            }
+            matched.append(entry)
+            if action == "block":
+                blocked = True
+            else:
+                warnings.append(f"{category}:{rule_name}")
+
+    return InjectionCheckResult(blocked=blocked, warnings=warnings, matched_rules=matched)

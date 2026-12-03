@@ -1,0 +1,93 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: thai-ai-gateway-config
+data:
+  AWS_REGION: "ap-southeast-7"
+  BEDROCK_MODEL_ID: "apac.amazon.nova-lite-v1:0"
+  BEDROCK_DEMO_FALLBACK: "false"
+  AUDIT_S3_PREFIX: "cca-traffic-logs/"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: thai-ai-gateway
+  labels:
+    app: thai-ai-gateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: thai-ai-gateway
+  template:
+    metadata:
+      labels:
+        app: thai-ai-gateway
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: gateway
+          image: ghcr.io/skonph/thai-ai-gateway:latest
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: thai-ai-gateway-config
+          env:
+            - name: ADMIN_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: thai-ai-gateway-secrets
+                  key: admin-api-key
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: thai-ai-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app: thai-ai-gateway
+  ports:
+    - port: 80
+      targetPort: 8000
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: thai-ai-gateway-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: thai-ai-gateway
+  minReplicas: 2
+  maxReplicas: 12
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

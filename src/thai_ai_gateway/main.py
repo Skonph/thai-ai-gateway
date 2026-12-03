@@ -1,0 +1,36 @@
+"""FastAPI application entrypoint for Thai Enterprise AI Security, Compliance & FinOps Gateway."""
+
+import os
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+
+from .api import create_admin_router, create_gateway_router
+from .pipeline import GatewayPipeline
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def create_app(db_path: str | None = None) -> FastAPI:
+    resolved_db = db_path or os.getenv("GATEWAY_DB_PATH", "./data/gateway.db")
+    pipeline = GatewayPipeline(db_path=resolved_db)
+
+    app = FastAPI(
+        title="Thai Enterprise AI Security, Compliance & FinOps Gateway",
+        version="1.0.0",
+        description="Customizable PII/PDPA Gateway, Thailand CCA B.E. 2560 & Criminal Code Sec. 112 Guardrails, Virtual Key FinOps Broker, and 5-Stage Token Optimizer.",
+    )
+    app.state.pipeline = pipeline
+
+    app.include_router(create_gateway_router(pipeline))
+    app.include_router(create_admin_router(pipeline))
+
+    @app.get("/", include_in_schema=False)
+    def admin_console():
+        return FileResponse(STATIC_DIR / "admin.html")
+
+    return app
+
+
+app = create_app()

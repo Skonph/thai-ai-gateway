@@ -1,0 +1,44 @@
+{
+  "pii_policy": {
+    "entities": {
+      "THAI_NATIONAL_ID": { "enabled": true, "action": "mask_partial", "residency_pin": true },
+      "THAI_MOBILE":      { "enabled": true, "action": "mask_partial", "residency_pin": true },
+      "EMAIL":            { "enabled": true, "action": "mask_partial", "residency_pin": true },
+      "CREDIT_CARD":      { "enabled": true, "action": "mask_partial", "residency_pin": true },
+      "THAI_BANK_ACCOUNT":{ "enabled": true, "action": "mask_partial", "residency_pin": true },
+      "PASSPORT_NO":      { "enabled": true, "action": "mask_full",    "residency_pin": true },
+      "AWS_ACCESS_KEY":   { "enabled": true, "action": "block",        "residency_pin": true },
+      "API_SECRET_TOKEN": { "enabled": true, "action": "block",        "residency_pin": true }
+    },
+    "scan_rag_context": true,
+    "scan_output": true
+  },
+  "compliance_policy": {
+    "injection_guard_enabled": true,
+    "decode_base64_payloads": true,
+    "cca_2560_cyber_attack_s5_10_13": true,
+    "cca_2560_fraud_misinfo_s14_1_2": true,
+    "cca_2560_harmful_security_s14_3_4": true,
+    "cca_2560_deepfake_defamation_s16": true,
+    "cca_2560_spam_flooding_s11": true,
+    "cca_2560_notice_takedown_s15": true,
+    "criminal_code_s112_strict": true,
+    "traffic_log_retention_days": 90,
+    "traffic_log_max_retention_days": 730
+  },
+  "optimizer_policy": {
+    "semantic_cache_enabled": true,
+    "semantic_cache_threshold": 0.94,
+    "semantic_cache_ttl_seconds": 3600,
+    "max_temperature_for_cache": 0.3,
+    "minify_json": true,
+    "compact_whitespace": true,
+    "dedup_rag_chunks": true,
+    "rag_dedup_threshold": 0.80,
+    "rag_token_budget": 1600,
+    "compress_history": true,
+    "max_verbatim_messages": 6,
+    "prompt_cache_checkpoint_min_tokens": 1024,
+    "complexity_routing_enabled": true
+  }
+}
