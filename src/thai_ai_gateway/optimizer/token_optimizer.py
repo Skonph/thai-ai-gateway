@@ -196,10 +196,23 @@ class OptimizationReport:
     techniques_applied: List[str] = field(default_factory=list)
     cache_hit: bool = False
     prompt_cache_checkpoint: bool = False
+    task_complexity: str = "standard"
     recommended_model: Optional[str] = None
     optimized_messages: List[Dict[str, str]] = field(default_factory=list)
     optimized_system_prompt: str = ""
     optimized_rag_chunks: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def classify_task_complexity(last_user: str, has_rag_chunks: bool = False) -> str:
+    """Classify prompt complexity ('simple' | 'standard' | 'complex') for FinOps auto-routing."""
+    u_toks = estimate_tokens(last_user)
+    complex_cues = ("architect", "compare", "analyze", "legal", "code", "refactor", "ออกแบบ", "วิเคราะห์")
+    low = last_user.lower()
+    if u_toks <= 25 and not has_rag_chunks and not any(c in low for c in complex_cues):
+        return "simple"
+    if u_toks > 180 or any(c in low for c in complex_cues):
+        return "complex"
+    return "standard"
 
 
 class TokenOptimizer:
@@ -307,13 +320,12 @@ class TokenOptimizer:
             techniques.append("PROMPT_CACHE_CHECKPOINT")
 
         last_user = next((m["content"] for m in reversed(opt_msgs) if m["role"] == "user"), "")
+        task_complexity = classify_task_complexity(last_user, has_rag_chunks=bool(opt_chunks))
         rec_model = None
         if policy.get("complexity_routing_enabled", True) and requested_model == "auto":
-            u_toks = estimate_tokens(last_user)
-            complex_cues = ("architect", "compare", "analyze", "legal", "code", "refactor", "ออกแบบ", "วิเคราะห์")
-            if u_toks <= 25 and not opt_chunks and not any(c in last_user.lower() for c in complex_cues):
+            if task_complexity == "simple":
                 rec_model = "apac.amazon.nova-micro-v1:0"
-            elif u_toks > 180 or any(c in last_user.lower() for c in complex_cues):
+            elif task_complexity == "complex":
                 rec_model = "apac.amazon.nova-pro-v1:0"
             else:
                 rec_model = "apac.amazon.nova-lite-v1:0"
@@ -361,6 +373,7 @@ class TokenOptimizer:
             techniques_applied=techniques,
             cache_hit=bool(cache_hit_entry),
             prompt_cache_checkpoint=prompt_cache_cp,
+            task_complexity=task_complexity,
             recommended_model=rec_model,
             optimized_messages=opt_msgs,
             optimized_system_prompt=opt_sys,

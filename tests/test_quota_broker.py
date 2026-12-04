@@ -85,6 +85,56 @@ class TestQuotaBrokerAndFinOps(unittest.TestCase):
         self.assertIn("ou-sales", csv_data)
         self.assertIn("carol@corp.th", csv_data)
 
+    def test_verified_cloudflare_pricing_and_auto_cost_reliability_selection(self):
+        p = self.broker.pricing
+        # Verified Cloudflare Workers AI rates per 1M tokens
+        self.assertEqual(p.get_model_rates("@cf/meta/llama-3.1-8b-instruct"), (0.282, 0.827))
+        self.assertEqual(p.get_model_rates("@cf/meta/llama-3.1-8b-instruct-fp8-fast"), (0.045, 0.384))
+        self.assertEqual(p.get_model_rates("@cf/meta/llama-3.3-70b-instruct-fp8-fast"), (0.293, 2.253))
+
+        # Tier-1 residency-pinned selection picks lowest-cost reliable model per complexity
+        self.assertEqual(
+            p.select_optimal_model("simple", requires_thailand_residency=True, provider_filter="bedrock")["model"],
+            "apac.amazon.nova-micro-v1:0",
+        )
+        self.assertEqual(
+            p.select_optimal_model("standard", requires_thailand_residency=True, provider_filter="bedrock")["model"],
+            "apac.amazon.nova-lite-v1:0",
+        )
+        self.assertEqual(
+            p.select_optimal_model("complex", requires_thailand_residency=True, provider_filter="bedrock")["model"],
+            "apac.amazon.nova-pro-v1:0",
+        )
+
+        # Honors OU allowed_models allow-list cleanly (e.g., Claude-only OU)
+        self.assertEqual(
+            p.select_optimal_model(
+                "standard",
+                requires_thailand_residency=True,
+                provider_filter="bedrock",
+                allowed_models=[
+                    "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+                    "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                ],
+            )["model"],
+            "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+        )
+
+        # Tier-2 Cloudflare prefers cheaper & higher-reliability fp8-fast over unquantized FP16,
+        # and upgrades to 70B FP8 for complex non-sensitive reasoning
+        self.assertEqual(
+            p.select_optimal_model("simple", requires_thailand_residency=False, provider_filter="cloudflare")["model"],
+            "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+        )
+        self.assertEqual(
+            p.select_optimal_model("standard", requires_thailand_residency=False, provider_filter="cloudflare")["model"],
+            "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+        )
+        self.assertEqual(
+            p.select_optimal_model("complex", requires_thailand_residency=False, provider_filter="cloudflare")["model"],
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

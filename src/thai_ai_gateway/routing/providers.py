@@ -10,9 +10,12 @@ import json
 import os
 import urllib.request
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 from ..optimizer.token_optimizer import estimate_tokens
+
+if TYPE_CHECKING:
+    from ..finops.pricing import PricingCatalog
 
 
 @dataclass
@@ -166,16 +169,30 @@ def route_and_invoke(
     prompt_cache_checkpoint: bool = False,
     recommended_model: Optional[str] = None,
     custom_invoker=None,
+    pricing: Optional["PricingCatalog"] = None,
+    task_complexity: str = "standard",
+    allowed_models: Optional[List[str]] = None,
 ) -> ProviderResult:
-    """Select Tier-1 vs Tier-2 provider enforcing Thailand residency for sensitive/PII traffic."""
+    """Select Tier-1 vs Tier-2 provider enforcing Thailand residency and lowest-cost reliable auto routing."""
     default_bedrock = os.getenv("BEDROCK_MODEL_ID", "apac.amazon.nova-lite-v1:0")
-    default_cf = os.getenv("CLOUDFLARE_MODEL_ID", "@cf/meta/llama-3.1-8b-instruct")
+    default_cf = os.getenv("CLOUDFLARE_MODEL_ID", "@cf/meta/llama-3.1-8b-instruct-fp8-fast")
+    est_in = estimate_tokens(system_prompt) + sum(estimate_tokens(m.get("content", "")) for m in messages)
 
     pin_tier1 = requires_thailand_residency or classification in ("confidential", "restricted", "internal")
     if pin_tier1:
-        chosen_model = recommended_model or (
-            requested_model if requested_model not in ("auto", default_cf, "gpt-4o-mini", "gpt-4o") else default_bedrock
-        )
+        if requested_model == "auto" and pricing is not None:
+            chosen_model = pricing.select_optimal_model(
+                task_complexity=task_complexity,
+                requires_thailand_residency=True,
+                allowed_models=allowed_models,
+                provider_filter="bedrock",
+                est_input_tokens=est_in,
+                est_output_tokens=max_tokens,
+            )["model"]
+        else:
+            chosen_model = recommended_model or (
+                requested_model if requested_model not in ("auto", default_cf, "gpt-4o-mini", "gpt-4o") else default_bedrock
+            )
         if custom_invoker is not None:
             return custom_invoker(messages, system_prompt, chosen_model, "tier1")
         return _invoke_bedrock(messages, system_prompt, chosen_model, temperature, max_tokens, prompt_cache_checkpoint)
@@ -186,14 +203,23 @@ def route_and_invoke(
             return custom_invoker(messages, system_prompt, requested_model, "tier1")
         return _invoke_bedrock(messages, system_prompt, requested_model, temperature, max_tokens, prompt_cache_checkpoint)
 
-    if requested_model == "auto" and recommended_model:
-        # Clean general "auto" queries can either use cost-optimized Tier-2 or Nova Micro
-        chosen_cf = default_cf
+    if requested_model == "auto":
+        if pricing is not None:
+            chosen_cf = pricing.select_optimal_model(
+                task_complexity=task_complexity,
+                requires_thailand_residency=False,
+                allowed_models=allowed_models,
+                provider_filter="cloudflare",
+                est_input_tokens=est_in,
+                est_output_tokens=max_tokens,
+            )["model"]
+        else:
+            chosen_cf = default_cf
         if custom_invoker is not None:
             return custom_invoker(messages, system_prompt, chosen_cf, "tier2")
         return _invoke_cloudflare(messages, system_prompt, chosen_cf, temperature, max_tokens)
 
-    chosen_model = requested_model if requested_model != "auto" else default_cf
+    chosen_model = requested_model
     if custom_invoker is not None:
         return custom_invoker(messages, system_prompt, chosen_model, "tier2")
     return _invoke_cloudflare(messages, system_prompt, chosen_model, temperature, max_tokens)

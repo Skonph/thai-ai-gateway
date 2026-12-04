@@ -1,8 +1,10 @@
-"""Model pricing catalog & USD/THB FinOps cost calculator."""
+"""Model pricing catalog, USD/THB FinOps cost calculator & reliability/cost-aware auto-selector."""
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..config import get_pricing_catalog
+
+_CAPABILITY_RANK: Dict[str, int] = {"simple": 1, "standard": 2, "complex": 3}
 
 
 class PricingCatalog:
@@ -33,3 +35,75 @@ class PricingCatalog:
         else:
             usd = (tokens_saved * in_rate) / 1_000_000.0
         return round(usd, 8)
+
+    def select_optimal_model(
+        self,
+        task_complexity: str = "standard",
+        requires_thailand_residency: bool = False,
+        allowed_models: Optional[List[str]] = None,
+        min_reliability: float = 0.85,
+        provider_filter: Optional[str] = None,
+        est_input_tokens: int = 500,
+        est_output_tokens: int = 250,
+    ) -> Dict[str, Any]:
+        """
+        Select the lowest-cost model that satisfies task complexity, reliability floor,
+        OU model allow-list, and Thailand residency requirements.
+        """
+        req_rank = _CAPABILITY_RANK.get(task_complexity, 2)
+        allow_set = set(allowed_models) if allowed_models and "*" not in allowed_models else None
+
+        def _filter_candidates(enforce_capability: bool, reliability_floor: float) -> List[Tuple[float, float, str, Dict[str, Any]]]:
+            candidates: List[Tuple[float, float, str, Dict[str, Any]]] = []
+            for model_id, meta in self.models.items():
+                if requires_thailand_residency and meta.get("tier") != "tier1":
+                    continue
+                if provider_filter and meta.get("provider") != provider_filter:
+                    continue
+                if allow_set is not None and model_id not in allow_set:
+                    continue
+                cap_rank = _CAPABILITY_RANK.get(str(meta.get("capability_tier", "standard")), 2)
+                if enforce_capability and cap_rank < req_rank:
+                    continue
+                rel = float(meta.get("reliability_score", 0.85))
+                if rel < reliability_floor:
+                    continue
+                in_rate = float(meta.get("input_per_1m_usd", 0.15))
+                out_rate = float(meta.get("output_per_1m_usd", 0.60))
+                est_cost = (est_input_tokens * in_rate + est_output_tokens * out_rate) / 1_000_000.0
+                # Sort ascending by estimated blended cost, tie-break by highest reliability
+                candidates.append((est_cost, -rel, model_id, meta))
+            candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+            return candidates
+
+        ranked = _filter_candidates(enforce_capability=True, reliability_floor=min_reliability)
+        if not ranked:
+            ranked = _filter_candidates(enforce_capability=True, reliability_floor=0.0)
+        if not ranked:
+            ranked = _filter_candidates(enforce_capability=False, reliability_floor=0.0)
+        if not ranked:
+            fallback_id = "apac.amazon.nova-lite-v1:0" if requires_thailand_residency else "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
+            return {
+                "model": fallback_id,
+                "provider": "bedrock" if requires_thailand_residency else "cloudflare",
+                "tier": "tier1" if requires_thailand_residency else "tier2",
+                "capability_tier": task_complexity,
+                "reliability_score": 0.90,
+                "input_per_1m_usd": self.get_model_rates(fallback_id)[0],
+                "output_per_1m_usd": self.get_model_rates(fallback_id)[1],
+                "estimated_cost_usd": 0.0,
+                "task_complexity": task_complexity,
+            }
+
+        est_cost, neg_rel, best_id, best_meta = ranked[0]
+        return {
+            "model": best_id,
+            "provider": best_meta.get("provider", "bedrock"),
+            "tier": best_meta.get("tier", "tier1"),
+            "capability_tier": best_meta.get("capability_tier", "standard"),
+            "reliability_score": round(-neg_rel, 4),
+            "input_per_1m_usd": float(best_meta["input_per_1m_usd"]),
+            "output_per_1m_usd": float(best_meta["output_per_1m_usd"]),
+            "estimated_cost_usd": round(est_cost, 8),
+            "task_complexity": task_complexity,
+        }

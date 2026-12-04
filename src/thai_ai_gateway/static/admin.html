@@ -47,8 +47,10 @@
         <div class="flex gap-2">
           <input id="promptInput" type="text" placeholder="Enter prompt to test gateway..." class="flex-1 border border-slate-300 rounded-lg px-3 py-2 text-sm" />
           <select id="modelSelect" class="border border-slate-300 rounded-lg px-2.5 py-2 text-xs bg-slate-50">
-            <option value="auto">model: auto (complexity routed)</option>
+            <option value="auto">model: auto (cost + reliability routed)</option>
             <option value="apac.amazon.nova-lite-v1:0">apac.amazon.nova-lite-v1:0</option>
+            <option value="@cf/meta/llama-3.1-8b-instruct-fp8-fast">@cf/meta/llama-3.1-8b-instruct-fp8-fast</option>
+            <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">@cf/meta/llama-3.3-70b-instruct-fp8-fast</option>
             <option value="@cf/meta/llama-3.1-8b-instruct">@cf/meta/llama-3.1-8b-instruct</option>
           </select>
           <button onclick="sendChat()" class="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-4 py-2 rounded-lg text-sm">Send</button>

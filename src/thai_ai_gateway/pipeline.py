@@ -297,6 +297,9 @@ class GatewayPipeline:
                 prompt_cache_checkpoint=opt_report.prompt_cache_checkpoint,
                 recommended_model=opt_report.recommended_model,
                 custom_invoker=self.provider_invoker,
+                pricing=self.pricing,
+                task_complexity=opt_report.task_complexity,
+                allowed_models=ctx.ou.get("allowed_models"),
             )
 
             # 8. Outbound Guard: screen LLM output for Sec 112 / CCA / PII leaks
@@ -426,6 +429,7 @@ class GatewayPipeline:
                     "savings_pct": opt_report.savings_pct,
                     "cache_hit": opt_report.cache_hit,
                     "prompt_cache_checkpoint": opt_report.prompt_cache_checkpoint,
+                    "task_complexity": opt_report.task_complexity,
                     "techniques_applied": opt_report.techniques_applied,
                 },
                 "audit_chain": {
