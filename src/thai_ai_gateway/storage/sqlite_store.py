@@ -13,7 +13,7 @@ import os
 import sqlite3
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -170,16 +170,45 @@ class SqliteGatewayStore:
                 retention_until TEXT NOT NULL,
                 legal_hold INTEGER NOT NULL DEFAULT 0,
                 prev_hash TEXT NOT NULL,
-                record_hash TEXT NOT NULL
+                record_hash TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}'
             );
+
+            CREATE TABLE IF NOT EXISTS mcp_approvals (
+                approval_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                server_name TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                risk_tier TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                ou_id TEXT NOT NULL,
+                caller_roles_json TEXT NOT NULL,
+                args_redacted_json TEXT NOT NULL,
+                args_sha256 TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                decided_by TEXT,
+                decided_at TEXT,
+                decision_note TEXT,
+                consumed_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_mcp_approvals_status ON mcp_approvals(status, created_at);
             """
         )
+        # Forward-migrate existing DBs that predate traffic_logs.metadata_json or mcp_approvals.consumed_at
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(traffic_logs)").fetchall()}
+        if "metadata_json" not in cols:
+            self._conn.execute("ALTER TABLE traffic_logs ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'")
+        mcp_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(mcp_approvals)").fetchall()}
+        if "consumed_at" not in mcp_cols:
+            self._conn.execute("ALTER TABLE mcp_approvals ADD COLUMN consumed_at TEXT")
         self._conn.commit()
 
     def _seed_defaults(self) -> None:
         default_policy = get_default_policy()
         now = _utc_now_iso()
-        for key in ("pii_policy", "compliance_policy", "optimizer_policy"):
+        for key in ("pii_policy", "compliance_policy", "optimizer_policy", "mcp_policy"):
             existing = self._conn.execute(
                 "SELECT 1 FROM policy_config WHERE policy_key = ?", (key,)
             ).fetchone()
@@ -667,8 +696,8 @@ class SqliteGatewayStore:
                     event_id, timestamp_utc, timestamp_ict, user_id, ou_id, key_prefix,
                     source_ip, endpoint, action, statutes_json, pii_summary_json,
                     provider, model, prompt_tokens, completion_tokens, cost_usd,
-                    latency_ms, retention_until, legal_hold, prev_hash, record_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    latency_ms, retention_until, legal_hold, prev_hash, record_hash, metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     entry["event_id"],
@@ -692,6 +721,7 @@ class SqliteGatewayStore:
                     1 if entry["legal_hold"] else 0,
                     entry["prev_hash"],
                     entry["record_hash"],
+                    json.dumps(entry.get("metadata") or {}, ensure_ascii=False),
                 ),
             )
             self._conn.commit()
@@ -705,6 +735,8 @@ class SqliteGatewayStore:
                 d = dict(r)
                 d["statutes"] = json.loads(d.pop("statutes_json"))
                 d["pii_summary"] = json.loads(d.pop("pii_summary_json"))
+                raw_meta = d.pop("metadata_json", "{}")
+                d["metadata"] = json.loads(raw_meta) if raw_meta else {}
                 out.append(d)
             return out
 
@@ -716,3 +748,123 @@ class SqliteGatewayStore:
             )
             self._conn.commit()
             return cur.rowcount > 0
+
+    # ---------------- MCP HITL Approvals ----------------
+
+    @staticmethod
+    def _deserialize_mcp_approval(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["caller_roles"] = json.loads(d.pop("caller_roles_json"))
+        d["args_redacted"] = json.loads(d.pop("args_redacted_json"))
+        return d
+
+    def create_mcp_approval(
+        self,
+        server_name: str,
+        tool_name: str,
+        risk_tier: str,
+        user_id: str,
+        ou_id: str,
+        caller_roles: List[str],
+        args_redacted: Any,
+        args_sha256: str,
+        reason: str,
+        ttl_seconds: int = 3600,
+    ) -> Dict[str, Any]:
+        approval_id = f"hitl-{uuid.uuid4().hex[:12]}"
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        expires_at = (now_dt + timedelta(seconds=max(60, int(ttl_seconds)))).isoformat()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO mcp_approvals (
+                    approval_id, status, server_name, tool_name, risk_tier,
+                    user_id, ou_id, caller_roles_json, args_redacted_json,
+                    args_sha256, reason, created_at, expires_at
+                ) VALUES (?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    approval_id,
+                    server_name,
+                    tool_name,
+                    risk_tier,
+                    user_id,
+                    ou_id,
+                    json.dumps(caller_roles, ensure_ascii=False),
+                    json.dumps(args_redacted, ensure_ascii=False),
+                    args_sha256,
+                    reason,
+                    now,
+                    expires_at,
+                ),
+            )
+            self._conn.commit()
+        return self.get_mcp_approval(approval_id)  # type: ignore
+
+    def get_mcp_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM mcp_approvals WHERE approval_id = ?", (approval_id,)
+            ).fetchone()
+            return self._deserialize_mcp_approval(row) if row else None
+
+    def list_mcp_approvals(self, status: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._lock:
+            if status:
+                rows = self._conn.execute(
+                    "SELECT * FROM mcp_approvals WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM mcp_approvals ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [self._deserialize_mcp_approval(r) for r in rows]
+
+    def decide_mcp_approval(
+        self,
+        approval_id: str,
+        status: str,
+        decided_by: str,
+        decision_note: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        if status not in ("approved", "rejected"):
+            raise ValueError("MCP approval status must be 'approved' or 'rejected'")
+        now = _utc_now_iso()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT status FROM mcp_approvals WHERE approval_id = ?", (approval_id,)
+            ).fetchone()
+            if not existing:
+                return None
+            if existing["status"] != "pending_approval":
+                raise ValueError(f"Approval '{approval_id}' is already finalized with status '{existing['status']}'")
+            self._conn.execute(
+                """
+                UPDATE mcp_approvals
+                SET status = ?, decided_by = ?, decided_at = ?, decision_note = ?
+                WHERE approval_id = ?
+                """,
+                (status, decided_by, now, decision_note, approval_id),
+            )
+            self._conn.commit()
+        return self.get_mcp_approval(approval_id)
+
+    def consume_mcp_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
+        """Atomically transition an 'approved' HITL approval to single-use 'consumed'."""
+        now = _utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE mcp_approvals
+                SET status = 'consumed', consumed_at = ?
+                WHERE approval_id = ? AND status = 'approved'
+                """,
+                (now, approval_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            self._conn.commit()
+        return self.get_mcp_approval(approval_id)

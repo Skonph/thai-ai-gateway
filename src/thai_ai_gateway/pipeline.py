@@ -12,11 +12,13 @@ import uuid
 from typing import Any, Callable, Dict, List, Optional
 
 from .audit.traffic_logger import TrafficAuditLogger
+from .config import is_mcp_simulation_allowed
 from .finops.pricing import PricingCatalog
 from .finops.quota_broker import AuthContext, QuotaBroker
 from .optimizer.token_optimizer import TokenOptimizer, estimate_tokens
 from .routing.providers import ProviderResult, route_and_invoke
 from .security.injection_guard import check_injection_and_blacklist
+from .security.mcp_guard import McpToolGuard
 from .security.pii_engine import scan_and_protect_pii
 from .security.thai_compliance import apply_takedown_filter, screen_thai_compliance
 from .storage.sqlite_store import SqliteGatewayStore
@@ -42,7 +44,9 @@ class GatewayPipeline:
         self.broker = QuotaBroker(store=self.store, pricing=self.pricing)
         self.optimizer = TokenOptimizer()
         self.audit = TrafficAuditLogger(store=self.store)
+        self.mcp_guard = McpToolGuard(store=self.store, audit=self.audit)
         self.provider_invoker = provider_invoker
+        self._latest_eval_report: Optional[Dict[str, Any]] = None
 
     def process_chat(
         self,
@@ -473,3 +477,120 @@ class GatewayPipeline:
                 "latency_ms": event["latency_ms"],
             },
         }
+
+    def authorize_mcp_tool(
+        self,
+        authorization_header: str,
+        server_name: str,
+        tool_name: str,
+        arguments: Optional[Dict[str, Any]] = None,
+        approval_id: Optional[str] = None,
+        claimed_roles: Optional[List[str]] = None,
+        source_ip: str = "127.0.0.1",
+        endpoint: str = "/v1/mcp/authorize",
+    ) -> Dict[str, Any]:
+        """Authenticate virtual key and evaluate MCP tool policy (RBAC, DLP/injection, HITL)."""
+        ctx: Optional[AuthContext] = self.broker.authenticate_key(authorization_header)
+        if not ctx:
+            raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
+        decision = self.mcp_guard.authorize_tool_call(
+            ctx=ctx,
+            server_name=server_name,
+            tool_name=tool_name,
+            arguments=arguments or {},
+            approval_id=approval_id,
+            claimed_roles=claimed_roles,
+            source_ip=source_ip,
+            endpoint=endpoint,
+        )
+        return decision.to_dict()
+
+    def call_mcp_tool(
+        self,
+        authorization_header: str,
+        server_name: str,
+        tool_name: str,
+        arguments: Optional[Dict[str, Any]] = None,
+        approval_id: Optional[str] = None,
+        claimed_roles: Optional[List[str]] = None,
+        simulated_output: Any = None,
+        enforce_simulation_gate: bool = False,
+        source_ip: str = "127.0.0.1",
+        endpoint: str = "/v1/mcp/tools/call",
+    ) -> Dict[str, Any]:
+        """Authorize, execute (when allowed), inspect output, and SHA-256 log an MCP tool invocation."""
+        ctx: Optional[AuthContext] = self.broker.authenticate_key(authorization_header)
+        if not ctx:
+            raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
+
+        if simulated_output is not None and enforce_simulation_gate and not is_mcp_simulation_allowed():
+            raise GatewayPipelineError(
+                403,
+                "simulated_output is disabled when GATEWAY_ALLOW_MCP_SIMULATION=false",
+            )
+
+        decision = self.mcp_guard.authorize_tool_call(
+            ctx=ctx,
+            server_name=server_name,
+            tool_name=tool_name,
+            arguments=arguments or {},
+            approval_id=approval_id,
+            claimed_roles=claimed_roles,
+            source_ip=source_ip,
+            endpoint=endpoint,
+        )
+        payload = decision.to_dict()
+        if not decision.allowed:
+            payload["executed"] = False
+            payload["output"] = None
+            payload["response_inspection"] = None
+            return payload
+
+        if decision.approval_id:
+            consumed = self.mcp_guard.consume_approval(
+                approval_id=decision.approval_id,
+                ctx=ctx,
+                decision=decision,
+                source_ip=source_ip,
+                endpoint=endpoint,
+            )
+            if not consumed:
+                payload["decision"] = "deny"
+                payload["allowed"] = False
+                payload["reason"] = f"HITL approval '{decision.approval_id}' was already consumed or is no longer valid"
+                payload["statutes_triggered"] = ["MCP_HITL_ALREADY_CONSUMED", "OWASP_LLM06_EXCESSIVE_AGENCY"]
+                payload["executed"] = False
+                payload["output"] = None
+                payload["response_inspection"] = None
+                return payload
+            payload["approval_consumed"] = True
+            payload["consumed_at"] = consumed.get("consumed_at")
+
+        raw_output = self.mcp_guard.execute_demo_tool(
+            server_name=server_name,
+            tool_name=tool_name,
+            sanitized_arguments=decision.sanitized_arguments,
+            simulated_output=simulated_output,
+        )
+        resp_insp = self.mcp_guard.inspect_tool_response(
+            server_name=server_name,
+            tool_name=tool_name,
+            output=raw_output,
+            ctx=ctx,
+            risk_tier=decision.risk_tier,
+            caller_roles=decision.caller_roles,
+            args_sha256=decision.args_sha256,
+            approval_id=decision.approval_id,
+            source_ip=source_ip,
+            endpoint=endpoint,
+        )
+        payload["executed"] = not resp_insp.blocked
+        payload["output"] = resp_insp.sanitized_output
+        payload["response_inspection"] = {
+            "blocked": resp_insp.blocked,
+            "reason": resp_insp.reason,
+            "statutes_triggered": resp_insp.statutes_triggered,
+            "pii_findings": resp_insp.pii_findings,
+            "audit_event_id": resp_insp.audit_event.get("event_id") if resp_insp.audit_event else None,
+        }
+        return payload

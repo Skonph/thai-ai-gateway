@@ -182,7 +182,9 @@
         <a href="#sec3"><span class="sec-num">3.</span> Thai Law, Takedown &amp; Audit Chain</a>
         <a href="#sec4"><span class="sec-num">4.</span> Virtual Keys, Quotas &amp; FinOps</a>
         <a href="#sec5"><span class="sec-num">5.</span> 5-Stage Token Optimizer Tuning</a>
-        <a href="#sec6"><span class="sec-num">6.</span> Commercial Scale &amp; Troubleshooting</a>
+        <a href="#sec6"><span class="sec-num">6.</span> MCP Tool Guard &amp; HITL Approvals</a>
+        <a href="#sec7"><span class="sec-num">7.</span> Offline Eval Harness &amp; Governance Map</a>
+        <a href="#sec8"><span class="sec-num">8.</span> Commercial Scale &amp; Troubleshooting</a>
       </nav>
     </aside>
 
@@ -245,6 +247,16 @@
               <td><b>Criminal Code Sec. 112 (มาตรา 112)</b></td>
               <td>Fail-closed bidirectional (inbound + outbound) block on defamation, insult, or malicious threats against the Monarchy; preserves benign holiday/historical queries.</td>
               <td><code>criminal_code_s112_strict</code></td>
+            </tr>
+            <tr>
+              <td><b>MCP Tool Guard &amp; HITL (OWASP LLM06)</b></td>
+              <td>Deny-by-default tool registry, OU/role RBAC, bidirectional argument &amp; output DLP/injection screen, HITL approval gate for privileged tools, SHA-256 chain logging.</td>
+              <td><code>POST /v1/mcp/authorize</code><br/><code>POST /v1/mcp/tools/call</code><br/><code>POST /v1/admin/mcp/approvals/{id}</code></td>
+            </tr>
+            <tr>
+              <td><b>Offline Red-Team Eval Gate (NIST Measure)</b></td>
+              <td>Zero-dependency 38-case adversarial, PDPA, Thai Law, MCP, ACL cache &amp; RAG faithfulness harness generating <code>eval_report.json</code> / <code>.md</code>.</td>
+              <td><code>python3 evals/run_evals.py</code><br/><code>POST /v1/admin/evals/run</code></td>
             </tr>
           </tbody>
         </table>
@@ -389,7 +401,58 @@ curl -s -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/finops/exp
 
       <!-- SECTION 6 -->
       <section class="card" id="sec6">
-        <h2><span class="sec-tag">Production</span> 6. Commercial Scaling, Troubleshooting &amp; GitHub Push</h2>
+        <h2><span class="sec-tag">Capability 5</span> 6. MCP Tool Policy Guard &amp; Human-in-the-Loop (HITL) Approvals</h2>
+        <p>Inspect MCP tool policies, queue items, and invoke test calls via <b>Tab 6 (MCP Guard &amp; Evals)</b> or the REST endpoints below. Unregistered tools are denied by default; <code>privileged_external</code> and destructive tools require human approval bound to the canonical redacted argument SHA-256 digest.</p>
+        <ul class="checklist">
+          <li><input type="checkbox" id="tgw-11" /><label for="tgw-11"><b>6.1 Verify deny-by-default &amp; authorized read-only MCP call:</b> Confirm unregistered tools return <code>decision: "deny"</code> while authorized tools mask PII arguments.</label></li>
+          <li><input type="checkbox" id="tgw-12" /><label for="tgw-12"><b>6.2 Complete HITL approval workflow:</b> Trigger a <code>privileged_external</code> tool call, approve its <code>approval_id</code> via Admin API/UI, and replay execution cleanly.</label></li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-head"><span>zsh — Authorize / Call MCP Tool &amp; Approve HITL Request</span><button class="copy-btn">Copy</button></div>
+          <pre>ADMIN_KEY="tgw-admin-change-me-in-prod"
+VKEY="tgw_live_demo0001_localdevonly"
+
+# 1. Authorized read-only MCP tool call (masks inline email/phone)
+curl -s -X POST http://localhost:8000/v1/mcp/tools/call \
+  -H "Authorization: Bearer ${VKEY}" -H "Content-Type: application/json" \
+  -d '{"server_name":"enterprise-knowledge-mcp","tool_name":"search_policies","arguments":{"query":"PDPA guidance"}}' | python3 -m json.tool
+
+# 2. Privileged external export triggers HITL pending_approval
+curl -s -X POST http://localhost:8000/v1/mcp/tools/call \
+  -H "Authorization: Bearer ${VKEY}" -H "Content-Type: application/json" \
+  -d '{"server_name":"erp-finance-mcp","tool_name":"export_customer_dataset","arguments":{"destination":"s3://partner/clean","scope":"summary"}}' | python3 -m json.tool
+
+# 3. Inspect pending HITL queue &amp; approve an approval_id
+curl -s -H "X-Admin-Key: ${ADMIN_KEY}" "http://localhost:8000/v1/admin/mcp/approvals?status=pending_approval" | python3 -m json.tool
+# curl -s -X POST "http://localhost:8000/v1/admin/mcp/approvals/hitl-REPLACE_ME" \
+#   -H "X-Admin-Key: ${ADMIN_KEY}" -H "Content-Type: application/json" \
+#   -d '{"action":"approve","decided_by":"ciso@corp.th","decision_note":"Verified change ticket"}'</pre>
+        </div>
+      </section>
+
+      <!-- SECTION 7 -->
+      <section class="card" id="sec7">
+        <h2><span class="sec-tag sec-tag-go">Capability 6</span> 7. Automated Offline Red-Team Eval &amp; Global Governance Mapping</h2>
+        <p>Run the 38-case zero-dependency red-team, PDPA, Thai law, MCP, ACL isolation, RAG faithfulness, and optimizer fidelity harness from CLI (CI gate) or Admin API, and review full control traceability against <b>OWASP LLM (2025)</b>, <b>NIST AI RMF 1.0</b>, <b>ISO/IEC 42001</b>, and the <b>EU AI Act</b> in <code>docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md</code>.</p>
+        <ul class="checklist">
+          <li><input type="checkbox" id="tgw-13" /><label for="tgw-13"><b>7.1 Execute offline CI eval gate:</b> Run <code>python3 evals/run_evals.py --output-dir evals/reports</code> and verify exit code <code>0</code> with 100% security block rate and 0% false positives.</label></li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-head"><span>zsh — Run Offline Red-Team Eval CLI &amp; Live Admin Endpoint</span><button class="copy-btn">Copy</button></div>
+          <pre>ADMIN_KEY="tgw-admin-change-me-in-prod"
+
+# Offline CI Quality Gate CLI (writes evals/reports/eval_report.json &amp; eval_report.md)
+PYTHONPATH=src python3 evals/run_evals.py --output-dir evals/reports
+
+# Trigger via live gateway Admin API
+curl -s -X POST http://localhost:8000/v1/admin/evals/run \
+  -H "X-Admin-Key: ${ADMIN_KEY}" -H "Content-Type: application/json" -d '{}' | python3 -m json.tool</pre>
+        </div>
+      </section>
+
+      <!-- SECTION 8 -->
+      <section class="card" id="sec8">
+        <h2><span class="sec-tag">Production</span> 8. Commercial Scaling, Troubleshooting &amp; GitHub Push</h2>
         <table>
           <thead><tr><th>Issue</th><th>Cause</th><th>Resolution</th></tr></thead>
           <tbody>

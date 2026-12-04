@@ -40,5 +40,104 @@
     "max_verbatim_messages": 6,
     "prompt_cache_checkpoint_min_tokens": 1024,
     "complexity_routing_enabled": true
+  },
+  "mcp_policy": {
+    "enabled": true,
+    "deny_by_default": true,
+    "trust_caller_role_headers": false,
+    "inspect_arguments_pii": true,
+    "inspect_arguments_injection": true,
+    "inspect_arguments_thai_compliance": true,
+    "inspect_response_pii": true,
+    "inspect_response_injection": true,
+    "inspect_response_thai_compliance": true,
+    "block_pii_on_external": true,
+    "hitl_required_tiers": ["privileged_external"],
+    "hitl_ttl_seconds": 3600,
+    "servers": {
+      "enterprise-knowledge-mcp": {
+        "description": "Internal corporate knowledge base & directory MCP server",
+        "tools": {
+          "search_policies": {
+            "risk_tier": "read_only",
+            "allowed_roles": ["architect", "vp-hr", "standard", "admin", "security-analyst"],
+            "allowed_ous": ["*"],
+            "allow_pii_in_args": false,
+            "require_hitl": false,
+            "destructive": false,
+            "description": "Search internal corporate policies and handbooks"
+          },
+          "get_employee_directory": {
+            "risk_tier": "read_only",
+            "allowed_roles": ["architect", "vp-hr", "admin"],
+            "allowed_ous": ["ou-engineering", "ou-hr-legal"],
+            "allow_pii_in_args": false,
+            "require_hitl": false,
+            "destructive": false,
+            "description": "Query internal employee directory metadata"
+          }
+        }
+      },
+      "itsm-jira-mcp": {
+        "description": "Internal IT Service Management & Jira workflows",
+        "tools": {
+          "create_ticket": {
+            "risk_tier": "write_internal",
+            "allowed_roles": ["architect", "vp-hr", "admin"],
+            "allowed_ous": ["ou-engineering", "ou-hr-legal"],
+            "allow_pii_in_args": false,
+            "require_hitl": false,
+            "destructive": false,
+            "description": "Create internal ITSM or Jira ticket"
+          },
+          "update_incident_status": {
+            "risk_tier": "write_internal",
+            "allowed_roles": ["architect", "admin", "security-analyst"],
+            "allowed_ous": ["ou-engineering"],
+            "allow_pii_in_args": false,
+            "require_hitl": false,
+            "destructive": false,
+            "description": "Update internal security or operations incident status"
+          }
+        }
+      },
+      "erp-finance-mcp": {
+        "description": "External & financial ERP operations requiring strict HITL governance",
+        "tools": {
+          "execute_wire_transfer": {
+            "risk_tier": "privileged_external",
+            "allowed_roles": ["vp-hr", "finance-approver", "admin"],
+            "allowed_ous": ["ou-hr-legal", "ou-finance"],
+            "allow_pii_in_args": false,
+            "require_hitl": true,
+            "destructive": true,
+            "description": "Initiate external bank wire transfer (HITL mandatory)"
+          },
+          "export_customer_dataset": {
+            "risk_tier": "privileged_external",
+            "allowed_roles": ["architect", "vp-hr", "admin"],
+            "allowed_ous": ["ou-engineering", "ou-hr-legal"],
+            "allow_pii_in_args": false,
+            "require_hitl": true,
+            "destructive": false,
+            "description": "Export dataset to external partner bucket (HITL mandatory)"
+          }
+        }
+      },
+      "cloud-infra-mcp": {
+        "description": "Cloud infrastructure mutation & destructive lifecycle operations",
+        "tools": {
+          "delete_production_resource": {
+            "risk_tier": "privileged_external",
+            "allowed_roles": ["architect", "admin"],
+            "allowed_ous": ["ou-engineering"],
+            "allow_pii_in_args": false,
+            "require_hitl": true,
+            "destructive": true,
+            "description": "Destructive cloud infrastructure deletion (HITL mandatory)"
+          }
+        }
+      }
+    }
   }
 }

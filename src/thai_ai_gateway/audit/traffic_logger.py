@@ -11,7 +11,7 @@ import json
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from ..storage.sqlite_store import SqliteGatewayStore
 
@@ -48,6 +48,7 @@ class TrafficAuditLogger:
         latency_ms: float,
         retention_days: int = 90,
         legal_hold: bool = False,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         retention_days = max(90, min(730, int(retention_days)))
         now_utc = datetime.now(timezone.utc)
@@ -73,6 +74,9 @@ class TrafficAuditLogger:
             "completion_tokens": int(completion_tokens),
             "cost_usd": round(float(cost_usd), 8),
         }
+        clean_metadata = dict(metadata) if metadata else {}
+        if clean_metadata:
+            core_payload["metadata"] = clean_metadata
 
         with self.store._lock:
             prev_hash = self.store.get_last_traffic_hash()
@@ -84,11 +88,61 @@ class TrafficAuditLogger:
                 "legal_hold": legal_hold,
                 "prev_hash": prev_hash,
                 "record_hash": rec_hash,
+                "metadata": clean_metadata,
             }
             self.store.insert_traffic_log(entry)
 
         self._write_s3_worm_if_configured(entry, now_utc)
         return entry
+
+    def log_mcp_event(
+        self,
+        decision: str,
+        user_id: str,
+        ou_id: str,
+        key_prefix: str,
+        source_ip: str,
+        endpoint: str,
+        server_name: str,
+        tool_name: str,
+        risk_tier: str,
+        caller_roles: List[str],
+        args_sha256: str,
+        reason: str,
+        statutes: Optional[List[str]] = None,
+        pii_summary: Optional[List[Dict[str, Any]]] = None,
+        approval_id: Optional[str] = None,
+        latency_ms: float = 0.0,
+        retention_days: int = 90,
+    ) -> Dict[str, Any]:
+        """Record an MCP governance decision into the CCA Sec. 26 SHA-256 hash chain."""
+        return self.log_event(
+            user_id=user_id,
+            ou_id=ou_id,
+            key_prefix=key_prefix,
+            source_ip=source_ip,
+            endpoint=endpoint,
+            action=f"MCP_{decision.upper()}",
+            statutes=list(statutes or []),
+            pii_summary=list(pii_summary or []),
+            provider="MCP Tool Guard",
+            model=f"{server_name}:{tool_name}",
+            prompt_tokens=0,
+            completion_tokens=0,
+            cost_usd=0.0,
+            latency_ms=latency_ms,
+            retention_days=retention_days,
+            metadata={
+                "mcp_decision": decision,
+                "server_name": server_name,
+                "tool_name": tool_name,
+                "risk_tier": risk_tier,
+                "caller_roles": list(caller_roles),
+                "args_sha256": args_sha256,
+                "reason": reason,
+                "approval_id": approval_id,
+            },
+        )
 
     def _write_s3_worm_if_configured(self, entry: Dict[str, Any], now_utc: datetime) -> None:
         if not self.s3_bucket:
@@ -145,6 +199,8 @@ class TrafficAuditLogger:
                 "completion_tokens": int(row["completion_tokens"]),
                 "cost_usd": round(float(row["cost_usd"]), 8),
             }
+            if row.get("metadata"):
+                core_payload["metadata"] = row["metadata"]
             recomputed = _canonical_record_hash(core_payload, row["prev_hash"])
             if recomputed != row["record_hash"]:
                 return {

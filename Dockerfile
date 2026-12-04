@@ -2,7 +2,7 @@ FROM python:3.11-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app/src \
+    PYTHONPATH=/app/src:/app \
     GATEWAY_HOST=0.0.0.0 \
     GATEWAY_PORT=8000 \
     GATEWAY_DB_PATH=/app/data/gateway.db
@@ -15,6 +15,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 COPY config ./config
 COPY src ./src
+COPY evals ./evals
 
 RUN useradd --create-home --uid 10001 gateway && \
     mkdir -p /app/data && \

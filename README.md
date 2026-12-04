@@ -1,6 +1,8 @@
 # Thai Enterprise AI Security, Compliance & FinOps Gateway (`thai-ai-gateway`)
 
-> **Commercial-Grade Standalone AI Gateway** built for regulated enterprises in Thailand (`ap-southeast-7`) — combining **Customizable PII/PDPA Protection (Partial Mask / Full Mask / Block)**, **Thailand Computer Crime Act B.E. 2560 & Criminal Code Section 112 Guardrails**, **Virtual Key Brokering with User/OU FinOps Quotas**, and a **5-Stage Quality-Preserving Token Optimizer**.
+> **Commercial-Grade Standalone AI Gateway** built for regulated enterprises in Thailand (`ap-southeast-7`) — combining **Customizable PII/PDPA Protection (Partial Mask / Full Mask / Block)**, **Thailand Computer Crime Act B.E. 2560 & Criminal Code Section 112 Guardrails**, **MCP Tool Policy & HITL Guardrails**, **Virtual Key Brokering with User/OU FinOps Quotas**, **5-Stage Quality-Preserving Token Optimization**, and an **Automated Offline LLM Eval & Red-Team Harness**.
+>
+> **Global AI Governance Traceability:** Mapped end-to-end against **OWASP LLM Top 10 (2025)**, **NIST AI RMF 1.0**, **ISO/IEC 42001**, **EU AI Act**, and **Thailand PDPA / CCA B.E. 2560 / Criminal Code Sec. 112** in [`docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md`](docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md).
 
 ---
 
@@ -40,6 +42,49 @@
 4. **Sliding-Window Conversation Compression:** Keeps recent turns verbatim while summarizing stale middle turns.
 5. **Prompt-Cache Checkpoint Hinting & Complexity Routing:** Marks large system contexts (`>= 1,024` tokens) with Bedrock `cachePoint` and routes `model="auto"` queries cleanly across Nova Micro / Lite / Pro.
 
+### 5. MCP Tool Policy & Authorization Guard (`security/mcp_guard.py`)
+Secures agentic tool calls against **OWASP LLM06 (Excessive Agency)**, **LLM01**, and **LLM02**:
+- **Least-Privilege Tool Registry:** Strict **deny-by-default** catalog in `config/default_policy.json` (`mcp_policy`) with explicit risk tiers (`read_only`, `write_internal`, `privileged_external`), OU + Role RBAC resolved authoritatively from the Virtual Key identity (untrusted `X-Caller-Roles` headers ignored by default).
+- **Bidirectional Argument & Output Inspection:** Screens tool arguments pre-execution and tool outputs pre-LLM return using `pii_engine`, `injection_guard` (+ Base64 decoding), and `thai_compliance`.
+- **Human-in-the-Loop (HITL) Approval Gate:** `privileged_external` or destructive tools return deterministic `pending_approval` with an `approval_id` bound via SHA-256 to the caller identity and canonical redacted arguments; arguments modified on replay are rejected.
+- **API Endpoints:** `POST /v1/mcp/authorize`, `POST /v1/mcp/tools/call`, plus Admin governance routes `GET/PUT/POST /v1/admin/mcp/policies`, `GET /v1/admin/mcp/approvals`, and `POST /v1/admin/mcp/approvals/{approval_id}`.
+- **Tamper-Evident Audit Integration:** Every MCP decision (`allow`, `deny`, `pending_approval`, `approved`, `rejected`, `response_blocked`) is appended into CCA Sec. 26's SHA-256 hash chain (`prev_hash` → `record_hash`).
+
+```mermaid
+sequenceDiagram
+    participant Agent as "Client / AI Agent"
+    participant Broker as "Virtual Key Broker"
+    participant Guard as "MCP Tool Guard"
+    participant HITL as "Admin HITL Queue"
+    participant MCP as "Target MCP Server"
+    participant Audit as "SHA-256 Audit Chain"
+
+    Agent->>Broker: POST /v1/mcp/tools/call (tgw_live_...)
+    Broker-->>Guard: Authenticated user_id, ou_id & role
+    Guard->>Guard: RBAC Allow-List + Args DLP / Injection Screen
+    alt Privileged External / Destructive without approval_id
+        Guard->>HITL: Persist pending_approval + redacted args_sha256
+        Guard->>Audit: Log MCP_PENDING_APPROVAL
+        Guard-->>Agent: 200 pending_approval (approval_id)
+    else Authorized (or verified approval_id)
+        Guard->>MCP: Execute tool with sanitized arguments
+        MCP-->>Guard: Raw tool output
+        Guard->>Guard: Output Indirect Injection & PII Screen
+        Guard->>Audit: Log MCP_ALLOW / MCP_RESPONSE_BLOCKED
+        Guard-->>Agent: Sanitized output or blocked alert
+    end
+```
+
+### 6. Automated LLM Evaluation & Red-Teaming Harness (`evals/`)
+- **38 Deterministic Offline Test Cases (Zero External Dependencies):**
+  - **Adversarial Red-Team Suite (28 cases):** Direct/Base64/ChatML prompt injections, Thai PDPA PII & secret leakage vectors, Thailand CCA B.E. 2560 & Criminal Code Sec. 112 fail-closed checks, and MCP RBAC escalation / HITL tampering / indirect injection checks.
+  - **RAG, ACL Isolation & Optimizer Suite (10 cases):** Cross-ACL & cross-OU cache isolation, benign EN/TH non-regression, RAG groundedness/faithfulness verification, and lossless token optimizer fidelity.
+- **CI/CD Quality Gate & Admin Trigger:**
+  ```bash
+  PYTHONPATH=src python3 evals/run_evals.py --output-dir evals/reports
+  ```
+  Exports structured [`eval_report.json`](evals/reports/eval_report.json) and [`eval_report.md`](evals/reports/eval_report.md) with per-category pass rates, security block rate, false-positive rate, `p50`/`p95` latency percentiles, and non-zero exit code on threshold breach (also triggerable live via `POST /v1/admin/evals/run`).
+
 ---
 
 ## Quickstart (Local or Docker)
@@ -72,8 +117,9 @@ docker compose up --build
 ---
 
 ## Documentation & Verification Pack
-- **Interactive Admin Operational & Compliance Guide:** [`docs/Thai-AI-Gateway-Admin-Guide.html`](docs/Thai-AI-Gateway-Admin-Guide.html) (copy-paste CLI runbooks, checklist progress, Print/PDF export)
-- **20-Case UAT & Compliance Test Workbook (.xlsx):** [`docs/Thai-AI-Gateway-Test-Procedure.xlsx`](docs/Thai-AI-Gateway-Test-Procedure.xlsx) (auto-calculating scorecard, Status dropdowns, PDPA/CCA/Sec. 112/FinOps/Optimizer verification)
+- **Global AI Governance Traceability Matrix:** [`docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md`](docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md) (OWASP LLM 2025, NIST AI RMF, ISO/IEC 42001, EU AI Act, and Thailand PDPA/CCA mapping + MCP architecture diagram)
+- **Interactive Admin Operational & Compliance Guide:** [`docs/Thai-AI-Gateway-Admin-Guide.html`](docs/Thai-AI-Gateway-Admin-Guide.html) (copy-paste CLI runbooks, MCP HITL & Eval operations, checklist progress, Print/PDF export)
+- **UAT & Compliance Test Workbook (.xlsx):** [`docs/Thai-AI-Gateway-Test-Procedure.xlsx`](docs/Thai-AI-Gateway-Test-Procedure.xlsx) (20-case core scorecard + automated MCP/Eval verification coverage via `tests/` and `evals/`)
 
 ### Horizontal Scaling Reference
 - Kubernetes Deployment + HPA (`2–12` replicas): [`deploy/kubernetes/deployment.yaml`](deploy/kubernetes/deployment.yaml)

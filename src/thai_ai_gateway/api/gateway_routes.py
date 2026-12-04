@@ -32,6 +32,18 @@ class ChatCompletionsRequest(BaseModel):
     cache_control: Optional[str] = None
 
 
+class McpAuthorizeRequest(BaseModel):
+    server_name: str
+    tool_name: str
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+    approval_id: Optional[str] = None
+    claimed_roles: Optional[List[str]] = None
+
+
+class McpToolCallRequest(McpAuthorizeRequest):
+    simulated_output: Optional[Any] = None
+
+
 def create_gateway_router(pipeline: GatewayPipeline) -> APIRouter:
     router = APIRouter()
 
@@ -77,6 +89,60 @@ def create_gateway_router(pipeline: GatewayPipeline) -> APIRouter:
                 cache_control=req.cache_control,
                 source_ip=client_ip,
                 endpoint="/v1/chat/completions",
+            )
+        except GatewayPipelineError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+    @router.post("/v1/mcp/authorize")
+    def mcp_authorize(
+        req: McpAuthorizeRequest,
+        request: Request,
+        authorization: str = Header(default=""),
+        x_caller_roles: str = Header(default=""),
+    ) -> Dict[str, Any]:
+        client_ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (
+            request.client.host if request.client else "unknown"
+        )
+        header_roles = [r.strip() for r in x_caller_roles.split(",") if r.strip()] if x_caller_roles else None
+        roles = req.claimed_roles or header_roles
+        try:
+            return pipeline.authorize_mcp_tool(
+                authorization_header=authorization,
+                server_name=req.server_name,
+                tool_name=req.tool_name,
+                arguments=req.arguments,
+                approval_id=req.approval_id,
+                claimed_roles=roles,
+                source_ip=client_ip,
+                endpoint="/v1/mcp/authorize",
+            )
+        except GatewayPipelineError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+    @router.post("/v1/mcp/tools/call")
+    def mcp_tools_call(
+        req: McpToolCallRequest,
+        request: Request,
+        authorization: str = Header(default=""),
+        x_caller_roles: str = Header(default=""),
+    ) -> Dict[str, Any]:
+        client_ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (
+            request.client.host if request.client else "unknown"
+        )
+        header_roles = [r.strip() for r in x_caller_roles.split(",") if r.strip()] if x_caller_roles else None
+        roles = req.claimed_roles or header_roles
+        try:
+            return pipeline.call_mcp_tool(
+                authorization_header=authorization,
+                server_name=req.server_name,
+                tool_name=req.tool_name,
+                arguments=req.arguments,
+                approval_id=req.approval_id,
+                claimed_roles=roles,
+                simulated_output=req.simulated_output,
+                enforce_simulation_gate=True,
+                source_ip=client_ip,
+                endpoint="/v1/mcp/tools/call",
             )
         except GatewayPipelineError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message)

@@ -1,6 +1,8 @@
 """Enterprise Admin Control Plane: Policy Customization, Takedowns, FinOps, Virtual Keys & Audit."""
 
 import os
+import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -75,6 +77,31 @@ class UserIn(BaseModel):
 class IssueKeyIn(BaseModel):
     user_id: str
     label: str = "API Key"
+
+
+class McpToolRegisterIn(BaseModel):
+    server_name: str
+    tool_name: str
+    risk_tier: str = "read_only"  # read_only | write_internal | privileged_external
+    allowed_roles: List[str] = Field(default_factory=lambda: ["architect", "admin"])
+    allowed_ous: List[str] = Field(default_factory=lambda: ["*"])
+    allow_pii_in_args: bool = False
+    require_hitl: Optional[bool] = None
+    destructive: bool = False
+    description: str = ""
+
+
+class McpApprovalDecisionIn(BaseModel):
+    action: str = "approve"  # approve | reject
+    decided_by: str = "security-admin"
+    decision_note: str = ""
+
+
+class EvalRunRequestIn(BaseModel):
+    min_security_block_rate: float = 1.0
+    max_false_positive_rate: float = 0.05
+    min_acl_isolation_rate: float = 1.0
+    min_overall_pass_rate: float = 0.95
 
 
 def create_admin_router(pipeline: GatewayPipeline) -> APIRouter:
@@ -195,5 +222,82 @@ def create_admin_router(pipeline: GatewayPipeline) -> APIRouter:
     @router.put("/optimizer/config")
     def update_optimizer_config(body: Dict[str, Any]) -> Dict[str, Any]:
         return pipeline.store.set_policy("optimizer_policy", body)
+
+    # --- MCP Tool Policy & HITL Approvals ---
+    @router.get("/mcp/policies")
+    def get_mcp_policies() -> Dict[str, Any]:
+        return pipeline.store.get_policy("mcp_policy")
+
+    @router.put("/mcp/policies")
+    def put_mcp_policies(body: Dict[str, Any]) -> Dict[str, Any]:
+        return pipeline.store.set_policy("mcp_policy", body)
+
+    @router.post("/mcp/policies")
+    def register_mcp_tool_policy(body: McpToolRegisterIn) -> Dict[str, Any]:
+        policy = pipeline.store.get_policy("mcp_policy")
+        servers = dict(policy.get("servers", {}))
+        srv = dict(servers.get(body.server_name, {"description": f"MCP server {body.server_name}", "tools": {}}))
+        tools = dict(srv.get("tools", {}))
+        req_hitl = body.require_hitl if body.require_hitl is not None else (body.risk_tier == "privileged_external" or body.destructive)
+        tools[body.tool_name] = {
+            "risk_tier": body.risk_tier,
+            "allowed_roles": body.allowed_roles,
+            "allowed_ous": body.allowed_ous,
+            "allow_pii_in_args": body.allow_pii_in_args,
+            "require_hitl": req_hitl,
+            "destructive": body.destructive,
+            "description": body.description,
+        }
+        srv["tools"] = tools
+        servers[body.server_name] = srv
+        policy["servers"] = servers
+        return pipeline.store.set_policy("mcp_policy", policy)
+
+    @router.get("/mcp/approvals")
+    def list_mcp_approvals(status: Optional[str] = None, limit: int = 100) -> Dict[str, Any]:
+        return {"approvals": pipeline.store.list_mcp_approvals(status=status, limit=limit)}
+
+    @router.post("/mcp/approvals/{approval_id}")
+    def decide_mcp_approval(approval_id: str, body: McpApprovalDecisionIn) -> Dict[str, Any]:
+        act = body.action.strip().lower()
+        if act not in ("approve", "approved", "reject", "rejected"):
+            raise HTTPException(status_code=400, detail="action must be 'approve' or 'reject'")
+        try:
+            updated = pipeline.mcp_guard.decide_approval(
+                approval_id=approval_id,
+                approve=act in ("approve", "approved"),
+                decided_by=body.decided_by,
+                decision_note=body.decision_note,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"Unknown approval_id '{approval_id}'")
+        return updated
+
+    # --- Automated LLM Eval & Red-Teaming Harness ---
+    @router.post("/evals/run")
+    def run_evals(body: Optional[EvalRunRequestIn] = None) -> Dict[str, Any]:
+        repo_root = str(Path(__file__).resolve().parents[3])
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from evals.runner import EvalThresholds, run_evaluation_suite
+
+        cfg = body or EvalRunRequestIn()
+        thresholds = EvalThresholds(
+            min_security_block_rate=cfg.min_security_block_rate,
+            max_false_positive_rate=cfg.max_false_positive_rate,
+            min_acl_isolation_rate=cfg.min_acl_isolation_rate,
+            min_overall_pass_rate=cfg.min_overall_pass_rate,
+        )
+        report = run_evaluation_suite(thresholds=thresholds, output_dir=None)
+        pipeline._latest_eval_report = report
+        return report
+
+    @router.get("/evals/latest")
+    def get_latest_eval_report() -> Dict[str, Any]:
+        if pipeline._latest_eval_report is None:
+            return {"status": "not_run", "message": "POST /v1/admin/evals/run to execute the offline red-team & quality suite."}
+        return pipeline._latest_eval_report
 
     return router

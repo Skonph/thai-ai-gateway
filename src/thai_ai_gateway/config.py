@@ -23,3 +23,8 @@ def get_default_policy() -> Dict[str, Any]:
 
 def get_pricing_catalog() -> Dict[str, Any]:
     return load_json_config("pricing_catalog.json", {"thb_per_usd": 34.5, "models": {}})
+
+
+def is_mcp_simulation_allowed() -> bool:
+    """Return True only when caller-supplied MCP simulated_output overrides are explicitly enabled."""
+    return os.getenv("GATEWAY_ALLOW_MCP_SIMULATION", "false").strip().lower() in ("1", "true", "yes")
