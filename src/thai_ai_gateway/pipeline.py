@@ -21,6 +21,7 @@ from .security.injection_guard import check_injection_and_blacklist
 from .security.mcp_guard import McpToolGuard
 from .security.pii_engine import scan_and_protect_pii
 from .security.thai_compliance import apply_takedown_filter, screen_thai_compliance
+from .security.threat_pack_engine import ThreatPackRegistry, ThreatPackResult
 from .storage.sqlite_store import SqliteGatewayStore
 
 
@@ -38,13 +39,22 @@ class GatewayPipeline:
         store: Optional[SqliteGatewayStore] = None,
         db_path: str = "./data/gateway.db",
         provider_invoker: Optional[Callable[..., ProviderResult]] = None,
+        threat_packs: Optional[ThreatPackRegistry] = None,
     ):
         self.store = store or SqliteGatewayStore(db_path=db_path)
         self.pricing = PricingCatalog()
         self.broker = QuotaBroker(store=self.store, pricing=self.pricing)
         self.optimizer = TokenOptimizer()
         self.audit = TrafficAuditLogger(store=self.store)
-        self.mcp_guard = McpToolGuard(store=self.store, audit=self.audit)
+        if threat_packs is not None:
+            self.threat_packs = threat_packs
+        else:
+            tp_pol = self.store.get_policy("threat_packs_policy")
+            self.threat_packs = ThreatPackRegistry(
+                manifest_path=tp_pol.get("manifest_path") or None,
+                verify_checksums=bool(tp_pol.get("verify_checksums", True)),
+            )
+        self.mcp_guard = McpToolGuard(store=self.store, audit=self.audit, threat_packs=self.threat_packs)
         self.provider_invoker = provider_invoker
         self._latest_eval_report: Optional[Dict[str, Any]] = None
 
@@ -77,6 +87,7 @@ class GatewayPipeline:
         compliance_policy = self.store.get_policy("compliance_policy")
         pii_policy = self.store.get_policy("pii_policy")
         optimizer_policy = self.store.get_policy("optimizer_policy")
+        threat_packs_policy = self.store.get_policy("threat_packs_policy")
         retention_days = int(compliance_policy.get("traffic_log_retention_days", 90))
 
         # 2. Pre-flight Quota & RPM Rate Limit (User + OU)
@@ -137,19 +148,42 @@ class GatewayPipeline:
                 warnings=quota_res.warnings,
             )
 
-        # 4. Inbound Injection Guard + Custom Blacklist + CCA B.E. 2560 + Criminal Code Sec 112
+        # 4. Inbound Injection Guard + Custom Blacklist + CCA B.E. 2560 + Sec 112 + Frontier Threat Packs
         custom_bl = self.store.list_custom_blacklist_rules(enabled_only=True)
         all_user_text = "\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
         inj_res = check_injection_and_blacklist(all_user_text, compliance_policy, custom_bl)
         law_res = screen_thai_compliance(all_user_text, compliance_policy)
+        if threat_packs_policy.get("enforce_inbound", True):
+            threat_res = self.threat_packs.screen(all_user_text, threat_packs_policy)
+        else:
+            threat_res = ThreatPackResult(
+                bundle_version=self.threat_packs.bundle_version,
+                bundle_sha256=self.threat_packs.bundle_sha256,
+                pack_versions=self.threat_packs.pack_versions_map(),
+            )
 
         statutes_triggered = list(law_res.statutes_triggered)
         for mr in inj_res.matched_rules:
             if mr["statute"] not in statutes_triggered:
                 statutes_triggered.append(mr["statute"])
+        for st in threat_res.statutes_triggered:
+            if st not in statutes_triggered:
+                statutes_triggered.append(st)
 
-        if inj_res.blocked or law_res.blocked:
-            reasons = law_res.details + [f"{r['category']}:{r['rule']}" for r in inj_res.matched_rules if r["action"] == "block"]
+        all_warnings = quota_res.warnings + inj_res.warnings + threat_res.warnings
+        policy_bundle_info = {
+            "version": threat_res.bundle_version,
+            "sha256": threat_res.bundle_sha256,
+            "packs": threat_res.pack_versions,
+            "hits": [h.to_dict() for h in threat_res.hits],
+        }
+
+        if inj_res.blocked or law_res.blocked or threat_res.blocked:
+            reasons = (
+                law_res.details
+                + [f"{r['category']}:{r['rule']}" for r in inj_res.matched_rules if r["action"] == "block"]
+                + threat_res.block_reasons
+            )
             latency_ms = round((time.perf_counter() - t0) * 1000, 2)
             evt = self.audit.log_event(
                 user_id=user_id,
@@ -167,12 +201,14 @@ class GatewayPipeline:
                 cost_usd=0.0,
                 latency_ms=latency_ms,
                 retention_days=retention_days,
+                metadata=threat_res.audit_metadata(),
             )
             return self._blocked_response(
                 event=evt,
                 reason="; ".join(reasons),
                 statutes=statutes_triggered,
-                warnings=quota_res.warnings,
+                warnings=all_warnings,
+                policy_bundle=policy_bundle_info,
             )
 
         # 5. Customizable PII / PDPA Engine (Messages + System + Filtered RAG)
@@ -302,9 +338,32 @@ class GatewayPipeline:
                 allowed_models=ctx.ou.get("allowed_models"),
             )
 
-            # 8. Outbound Guard: screen LLM output for Sec 112 / CCA / PII leaks
+            # 8. Outbound Guard: screen LLM output for Sec 112 / CCA / Frontier Threat Packs / PII leaks
             out_law = screen_thai_compliance(prov_res.answer, compliance_policy)
-            if out_law.blocked:
+            if threat_packs_policy.get("enforce_outbound", True):
+                out_threat = self.threat_packs.screen(prov_res.answer, threat_packs_policy)
+            else:
+                out_threat = ThreatPackResult(
+                    bundle_version=self.threat_packs.bundle_version,
+                    bundle_sha256=self.threat_packs.bundle_sha256,
+                    pack_versions=self.threat_packs.pack_versions_map(),
+                )
+            for w in out_threat.warnings:
+                if w not in all_warnings:
+                    all_warnings.append(w)
+
+            if out_law.blocked or out_threat.blocked:
+                out_statutes = list(out_law.statutes_triggered)
+                for st in out_threat.statutes_triggered:
+                    if st not in out_statutes:
+                        out_statutes.append(st)
+                out_details = out_law.details + out_threat.block_reasons
+                out_bundle = {
+                    "version": out_threat.bundle_version,
+                    "sha256": out_threat.bundle_sha256,
+                    "packs": out_threat.pack_versions,
+                    "hits": [h.to_dict() for h in out_threat.hits],
+                }
                 latency_ms = round((time.perf_counter() - t0) * 1000, 2)
                 evt = self.audit.log_event(
                     user_id=user_id,
@@ -313,7 +372,7 @@ class GatewayPipeline:
                     source_ip=source_ip,
                     endpoint=endpoint,
                     action="BLOCKED_OUTPUT_COMPLIANCE",
-                    statutes=out_law.statutes_triggered,
+                    statutes=out_statutes,
                     pii_summary=pii_findings_summary,
                     provider=prov_res.provider,
                     model=prov_res.model,
@@ -322,13 +381,15 @@ class GatewayPipeline:
                     cost_usd=0.0,
                     latency_ms=latency_ms,
                     retention_days=retention_days,
+                    metadata=out_threat.audit_metadata(),
                 )
                 return self._blocked_response(
                     event=evt,
-                    reason=f"Model output suppressed: {'; '.join(out_law.details)}",
-                    statutes=out_law.statutes_triggered,
+                    reason=f"Model output suppressed: {'; '.join(out_details)}",
+                    statutes=out_statutes,
                     pii_summary=pii_findings_summary,
-                    warnings=quota_res.warnings,
+                    warnings=all_warnings,
+                    policy_bundle=out_bundle,
                 )
 
             answer = prov_res.answer
@@ -396,6 +457,7 @@ class GatewayPipeline:
             cost_usd=cost_info["cost_usd"],
             latency_ms=latency_ms,
             retention_days=retention_days,
+            metadata=threat_res.audit_metadata(),
         )
 
         last_sanitized_prompt = next((m["content"] for m in reversed(opt_report.optimized_messages) if m["role"] == "user"), "")
@@ -418,7 +480,8 @@ class GatewayPipeline:
                 "residency": residency,
                 "pii_findings": pii_findings_summary,
                 "statutes_triggered": statutes_triggered,
-                "warnings": quota_res.warnings + inj_res.warnings,
+                "warnings": all_warnings,
+                "policy_bundle": policy_bundle_info,
                 "sanitized_prompt": last_sanitized_prompt,
                 "takedown_suppressed_ids": td_ids,
                 "finops": cost_info,
@@ -447,6 +510,7 @@ class GatewayPipeline:
         statutes: List[str],
         pii_summary: Optional[List[Dict[str, Any]]] = None,
         warnings: Optional[List[str]] = None,
+        policy_bundle: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         return {
             "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
@@ -474,6 +538,7 @@ class GatewayPipeline:
                 "statutes_triggered": statutes,
                 "warnings": warnings or [],
                 "reason": reason,
+                "policy_bundle": policy_bundle or {},
                 "audit_chain": {
                     "record_hash": event["record_hash"],
                     "retention_until": event["retention_until"],

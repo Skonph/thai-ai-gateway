@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir fastapi>=0.115.0 uvicorn[standard]>=0.30.0 pydantic>=2.8.0 httpx>=0.27.0 boto3>=1.35.0
 
 COPY config ./config
+COPY scripts ./scripts
 COPY src ./src
 COPY evals ./evals
 

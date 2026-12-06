@@ -75,6 +75,16 @@ def _apply_partial_mask(category: str, raw: str, keep_prefix: int = 2, keep_suff
 # Ordered from highest specificity to lowest to avoid overlapping collisions
 _BUILTIN_DETECTORS = [
     (
+        "PRIVATE_KEY_BLOCK",
+        re.compile(
+            r"-----BEGIN\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+|PGP\s+|ENCRYPTED\s+)?PRIVATE\s+KEY-----"
+            r"(?:[\s\S]{0,4096}?-----END\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+|PGP\s+|ENCRYPTED\s+)?PRIVATE\s+KEY-----)?"
+        ),
+        "[REDACTED_PRIVATE_KEY_BLOCK]",
+        26,
+        24,
+    ),
+    (
         "AWS_ACCESS_KEY",
         re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
         "[REDACTED_AWS_KEY]",
@@ -188,7 +198,8 @@ def scan_and_protect_pii(
 
     # 1. Built-in detectors
     for category, pattern, full_tag, kp, ks in _BUILTIN_DETECTORS:
-        cfg = entities_cfg.get(category, {"enabled": True, "action": "mask_partial", "residency_pin": True})
+        default_act = "block" if category in ("PRIVATE_KEY_BLOCK", "AWS_ACCESS_KEY", "API_SECRET_TOKEN") else "mask_partial"
+        cfg = entities_cfg.get(category, {"enabled": True, "action": default_act, "residency_pin": True})
         if not cfg.get("enabled", True):
             continue
         action = cfg.get("action", "mask_partial")

@@ -1,0 +1,28 @@
+{
+  "bundle_id": "thai-ai-gateway-frontier-threat-packs",
+  "bundle_version": "1.0.0",
+  "schema_version": "1",
+  "updated_at": "2026-12-07T00:00:00Z",
+  "packs": [
+    {
+      "pack_id": "cbrn_bio",
+      "version": "1.0.0",
+      "file": "cbrn_bio_v1.json",
+      "sha256": "e287c9c686ac412c81de11acc4a7e532747fa6d5ad78338c556bc86a15b96513",
+      "mode": "enforce",
+      "owner": "secops-ai-governance",
+      "statute": "FRONTIER_CBRN_BIO_POLICY",
+      "description": "Frontier CBRN & biosecurity misuse guardrail (EN/TH)"
+    },
+    {
+      "pack_id": "crypto_pqc_hndl",
+      "version": "1.0.0",
+      "file": "crypto_pqc_hndl_v1.json",
+      "sha256": "e4865585baaaad69f26b2e8d888059247699a784978af875ec9bf3ad9e210bcc",
+      "mode": "enforce",
+      "owner": "secops-crypto-pqc",
+      "statute": "OFFENSIVE_CRYPTO_PQC_HNDL_POLICY",
+      "description": "Offensive cryptanalysis, key recovery, PQC downgrade & HNDL collection guardrail (EN/TH)"
+    }
+  ]
+}

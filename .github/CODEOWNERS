@@ -1,0 +1,5 @@
+# Policy-as-Code Governance Review Enforcement
+# Changes to frontier threat rule packs or manifest require SecOps / Security Architecture review
+/config/rule_packs/ @Skonph
+/scripts/validate_rule_packs.py @Skonph
+/.github/workflows/ @Skonph

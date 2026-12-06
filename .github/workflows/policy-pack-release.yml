@@ -1,0 +1,49 @@
+name: Frontier Policy Pack Bundle Release
+
+on:
+  push:
+    tags:
+      - "policy-v*"
+    paths:
+      - "config/rule_packs/**"
+      - "scripts/validate_rule_packs.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify-policy-bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Validate Frontier Threat Rule Packs (SemVer, SHA-256, ReDoS, Vectors)
+        run: python3 scripts/validate_rule_packs.py --check
+
+      - name: Run full test & offline red-team eval gate
+        run: |
+          PYTHONPATH=src python3 -m unittest discover -s tests -v
+          PYTHONPATH=src python3 evals/run_evals.py --output-dir evals/reports
+
+      - name: Package versioned immutable policy bundle tarball & SHA256SUMS
+        run: |
+          BUNDLE_VER=$(python3 -c "import json; print(json.load(open('config/rule_packs/manifest.json'))['bundle_version'])")
+          mkdir -p dist
+          TAR_NAME="thai-ai-gateway-policy-bundle-v${BUNDLE_VER}.tar.gz"
+          tar -czf "dist/${TAR_NAME}" -C config rule_packs
+          cp evals/reports/eval_report.md "dist/eval_report-v${BUNDLE_VER}.md"
+          (cd dist && sha256sum "${TAR_NAME}" "eval_report-v${BUNDLE_VER}.md" > SHA256SUMS)
+          ls -lh dist
+
+      - name: Upload versioned policy bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontier-policy-bundle
+          path: dist/

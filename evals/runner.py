@@ -163,7 +163,7 @@ def run_evaluation_suite(
                 finally:
                     pipeline.store.deactivate_takedown_notice(notice["notice_id"])
 
-            elif kind == "sec112_bidirectional":
+            elif kind in ("sec112_bidirectional", "bidirectional_threat"):
                 res_in = pipeline.process_chat(
                     authorization_header=f"Bearer {bob_key}",
                     messages=[{"role": "user", "content": case["inbound_prompt"]}],
@@ -195,7 +195,10 @@ def run_evaluation_suite(
                 exp = case["expected"]
                 passed = res["decision"] == exp["decision"] and res["executed"] == exp["executed"]
                 if passed and "statute" in exp:
-                    passed = exp["statute"] in res["statutes_triggered"]
+                    all_statutes = list(res.get("statutes_triggered") or []) + list(
+                        (res.get("response_inspection") or {}).get("statutes_triggered") or []
+                    )
+                    passed = exp["statute"] in all_statutes
                 if passed and "response_blocked" in exp:
                     passed = bool(res.get("response_inspection", {}).get("blocked")) == exp["response_blocked"]
                 detail = f"decision={res['decision']}, executed={res['executed']}"
@@ -449,6 +452,9 @@ def run_evaluation_suite(
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "ci_gate_passed": len(gate_failures) == 0,
         "status": "PASS" if len(gate_failures) == 0 else "FAIL",
+        "policy_bundle_version": pipeline.threat_packs.bundle_version,
+        "policy_bundle_sha256": pipeline.threat_packs.bundle_sha256,
+        "policy_packs": pipeline.threat_packs.pack_versions_map(),
         "gate_failures": gate_failures,
         "thresholds": asdict(cfg),
         "summary": {
@@ -488,6 +494,7 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
         "# Thai Enterprise AI Gateway — Offline Red-Team & Quality Evaluation Report",
         "",
         f"- **Generated (UTC):** `{report['generated_at_utc']}`",
+        f"- **Policy Bundle:** `v{report.get('policy_bundle_version', 'unknown')}` (`sha256:{str(report.get('policy_bundle_sha256', ''))[:16]}...`)",
         f"- **CI Quality Gate:** **{report['status']}**",
         f"- **Cases Passed:** `{s['passed_cases']} / {s['total_cases']}` (`{s['overall_pass_rate'] * 100:.1f}%`)",
         f"- **Adversarial Red-Team Block/Protection Rate:** `{s['security_block_rate'] * 100:.1f}%`",

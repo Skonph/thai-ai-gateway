@@ -208,7 +208,7 @@ class SqliteGatewayStore:
     def _seed_defaults(self) -> None:
         default_policy = get_default_policy()
         now = _utc_now_iso()
-        for key in ("pii_policy", "compliance_policy", "optimizer_policy", "mcp_policy"):
+        for key in ("pii_policy", "compliance_policy", "optimizer_policy", "mcp_policy", "threat_packs_policy"):
             existing = self._conn.execute(
                 "SELECT 1 FROM policy_config WHERE policy_key = ?", (key,)
             ).fetchone()

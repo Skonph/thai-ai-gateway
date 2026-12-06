@@ -18,6 +18,7 @@ from ..storage.sqlite_store import SqliteGatewayStore
 from .injection_guard import check_injection_and_blacklist
 from .pii_engine import scan_and_protect_pii
 from .thai_compliance import screen_thai_compliance
+from .threat_pack_engine import ThreatPackRegistry
 
 
 def hash_redacted_arguments(arguments: Any) -> str:
@@ -34,6 +35,8 @@ class _PayloadInspection:
     pii_block_reasons: List[str] = field(default_factory=list)
     injection_blocked: bool = False
     compliance_blocked: bool = False
+    threat_blocked: bool = False
+    threat_warnings: List[str] = field(default_factory=list)
     statutes_triggered: List[str] = field(default_factory=list)
     block_reasons: List[str] = field(default_factory=list)
 
@@ -101,6 +104,9 @@ def _inspect_json_payload(
     inspect_pii: bool = True,
     inspect_injection: bool = True,
     inspect_thai: bool = True,
+    threat_packs: Optional[ThreatPackRegistry] = None,
+    threat_packs_policy: Optional[Dict[str, Any]] = None,
+    inspect_threats: bool = True,
 ) -> _PayloadInspection:
     """Recursively scan & sanitize arbitrary JSON-serializable MCP arguments or outputs."""
     findings: List[Dict[str, Any]] = []
@@ -108,6 +114,8 @@ def _inspect_json_payload(
     pii_block_reasons: List[str] = []
     injection_blocked = False
     compliance_blocked = False
+    threat_blocked = False
+    threat_warnings: List[str] = []
     statutes: List[str] = []
     block_reasons: List[str] = []
 
@@ -116,7 +124,7 @@ def _inspect_json_payload(
             statutes.append(code)
 
     def _scan_str(value: str) -> str:
-        nonlocal pii_blocked, injection_blocked, compliance_blocked
+        nonlocal pii_blocked, injection_blocked, compliance_blocked, threat_blocked
         if not value:
             return value
 
@@ -136,6 +144,17 @@ def _inspect_json_payload(
                 for st in law.statutes_triggered:
                     _add_statute(st)
                 block_reasons.extend(law.details)
+
+        if inspect_threats and threat_packs is not None:
+            tp_res = threat_packs.screen(value, threat_packs_policy)
+            for w in tp_res.warnings:
+                if w not in threat_warnings:
+                    threat_warnings.append(w)
+            if tp_res.blocked:
+                threat_blocked = True
+                for st in tp_res.statutes_triggered:
+                    _add_statute(st)
+                block_reasons.extend(tp_res.block_reasons)
 
         out_text = value
         if inspect_pii:
@@ -171,6 +190,8 @@ def _inspect_json_payload(
         pii_block_reasons=pii_block_reasons,
         injection_blocked=injection_blocked,
         compliance_blocked=compliance_blocked,
+        threat_blocked=threat_blocked,
+        threat_warnings=threat_warnings,
         statutes_triggered=statutes,
         block_reasons=block_reasons,
     )
@@ -179,9 +200,22 @@ def _inspect_json_payload(
 class McpToolGuard:
     """Policy Decision Point (PDP) and Policy Enforcement Point (PEP) for MCP tool calls."""
 
-    def __init__(self, store: SqliteGatewayStore, audit: TrafficAuditLogger):
+    def __init__(
+        self,
+        store: SqliteGatewayStore,
+        audit: TrafficAuditLogger,
+        threat_packs: Optional[ThreatPackRegistry] = None,
+    ):
         self.store = store
         self.audit = audit
+        if threat_packs is not None:
+            self.threat_packs = threat_packs
+        else:
+            tp_pol = self.store.get_policy("threat_packs_policy")
+            self.threat_packs = ThreatPackRegistry(
+                manifest_path=tp_pol.get("manifest_path") or None,
+                verify_checksums=bool(tp_pol.get("verify_checksums", True)),
+            )
 
     @staticmethod
     def resolve_caller_roles(
@@ -256,6 +290,7 @@ class McpToolGuard:
         mcp_policy = self.store.get_policy("mcp_policy")
         pii_policy = self.store.get_policy("pii_policy")
         compliance_policy = self.store.get_policy("compliance_policy")
+        threat_packs_policy = self.store.get_policy("threat_packs_policy")
         retention_days = int(compliance_policy.get("traffic_log_retention_days", 90))
         custom_pii = self.store.list_custom_pii_rules(enabled_only=True)
         custom_bl = self.store.list_custom_blacklist_rules(enabled_only=True)
@@ -272,6 +307,9 @@ class McpToolGuard:
             inspect_pii=bool(mcp_policy.get("inspect_arguments_pii", True)),
             inspect_injection=bool(mcp_policy.get("inspect_arguments_injection", True)),
             inspect_thai=bool(mcp_policy.get("inspect_arguments_thai_compliance", True)),
+            threat_packs=self.threat_packs,
+            threat_packs_policy=threat_packs_policy,
+            inspect_threats=bool(threat_packs_policy.get("enforce_mcp", True)),
         )
         args_sha256 = hash_redacted_arguments(insp.sanitized_payload)
 
@@ -363,8 +401,8 @@ class McpToolGuard:
                 statutes=["MCP_RBAC_DENIED", "OWASP_LLM06_EXCESSIVE_AGENCY"],
             )
 
-        # 3. Argument Injection & Thai Law check
-        if insp.injection_blocked or insp.compliance_blocked:
+        # 3. Argument Injection, Thai Law & Frontier Threat Pack check
+        if insp.injection_blocked or insp.compliance_blocked or insp.threat_blocked:
             statutes = list(insp.statutes_triggered)
             if "OWASP_LLM01_PROMPT_INJECTION" not in statutes and insp.injection_blocked:
                 statutes.append("OWASP_LLM01_PROMPT_INJECTION")
@@ -535,6 +573,7 @@ class McpToolGuard:
         mcp_policy = self.store.get_policy("mcp_policy")
         pii_policy = self.store.get_policy("pii_policy")
         compliance_policy = self.store.get_policy("compliance_policy")
+        threat_packs_policy = self.store.get_policy("threat_packs_policy")
         retention_days = int(compliance_policy.get("traffic_log_retention_days", 90))
         custom_pii = self.store.list_custom_pii_rules(enabled_only=True)
         custom_bl = self.store.list_custom_blacklist_rules(enabled_only=True)
@@ -549,9 +588,12 @@ class McpToolGuard:
             inspect_pii=bool(mcp_policy.get("inspect_response_pii", True)),
             inspect_injection=bool(mcp_policy.get("inspect_response_injection", True)),
             inspect_thai=bool(mcp_policy.get("inspect_response_thai_compliance", True)),
+            threat_packs=self.threat_packs,
+            threat_packs_policy=threat_packs_policy,
+            inspect_threats=bool(threat_packs_policy.get("enforce_mcp", True)),
         )
 
-        if insp.injection_blocked or insp.compliance_blocked or insp.pii_blocked:
+        if insp.injection_blocked or insp.compliance_blocked or insp.threat_blocked or insp.pii_blocked:
             statutes = list(insp.statutes_triggered)
             if insp.injection_blocked and "MCP_INDIRECT_INJECTION_BLOCKED" not in statutes:
                 statutes.append("MCP_INDIRECT_INJECTION_BLOCKED")

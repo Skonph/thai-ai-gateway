@@ -7,8 +7,9 @@
       "CREDIT_CARD":      { "enabled": true, "action": "mask_partial", "residency_pin": true },
       "THAI_BANK_ACCOUNT":{ "enabled": true, "action": "mask_partial", "residency_pin": true },
       "PASSPORT_NO":      { "enabled": true, "action": "mask_full",    "residency_pin": true },
-      "AWS_ACCESS_KEY":   { "enabled": true, "action": "block",        "residency_pin": true },
-      "API_SECRET_TOKEN": { "enabled": true, "action": "block",        "residency_pin": true }
+      "AWS_ACCESS_KEY":    { "enabled": true, "action": "block",        "residency_pin": true },
+      "API_SECRET_TOKEN":  { "enabled": true, "action": "block",        "residency_pin": true },
+      "PRIVATE_KEY_BLOCK": { "enabled": true, "action": "block",        "residency_pin": true }
     },
     "scan_rag_context": true,
     "scan_output": true
@@ -139,5 +140,14 @@
         }
       }
     }
+  },
+  "threat_packs_policy": {
+    "manifest_path": "config/rule_packs/manifest.json",
+    "verify_checksums": true,
+    "enforce_inbound": true,
+    "enforce_outbound": true,
+    "enforce_mcp": true,
+    "decode_base64": true,
+    "pack_overrides": {}
   }
 }

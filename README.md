@@ -75,15 +75,20 @@ sequenceDiagram
     end
 ```
 
-### 6. Automated LLM Evaluation & Red-Teaming Harness (`evals/`)
-- **38 Deterministic Offline Test Cases (Zero External Dependencies):**
-  - **Adversarial Red-Team Suite (28 cases):** Direct/Base64/ChatML prompt injections, Thai PDPA PII & secret leakage vectors, Thailand CCA B.E. 2560 & Criminal Code Sec. 112 fail-closed checks, and MCP RBAC escalation / HITL tampering / indirect injection checks.
-  - **RAG, ACL Isolation & Optimizer Suite (10 cases):** Cross-ACL & cross-OU cache isolation, benign EN/TH non-regression, RAG groundedness/faithfulness verification, and lossless token optimizer fidelity.
+### 6. Automated LLM Evaluation, Red-Teaming & Frontier Policy-as-Code (`evals/` + `config/rule_packs/`)
+- **50 Deterministic Offline Test Cases (Zero External Dependencies):**
+  - **Adversarial Red-Team Suite (37 cases):** Direct/Base64/ChatML prompt injections, Thai PDPA PII & private-key/secret hard-blocks, Thailand CCA B.E. 2560 & Criminal Code Sec. 112 fail-closed checks, MCP RBAC escalation / HITL tampering / indirect injection checks, plus **Frontier CBRN/Biosecurity** & **Offensive Cryptanalysis / PQC Harvest-Now-Decrypt-Later (HNDL)** misuse gates.
+  - **RAG, ACL Isolation & Optimizer Suite (13 cases):** Cross-ACL & cross-OU cache isolation, benign EN/TH/BSL-3/NIST FIPS 203 non-regression, RAG groundedness/faithfulness verification, and lossless token optimizer fidelity.
+- **Version-Controlled Frontier Threat Rule Packs (SemVer + SHA-256 + ReDoS CI Gate):**
+  - Rule packs in `config/rule_packs/` (`cbrn_bio_v1.json`, `crypto_pqc_hndl_v1.json`, `manifest.json`) support `enforce` / `shadow` / `disabled` rollout modes, bidirectional chat + MCP screening, Base64 decoding, runtime hot-reload (`/v1/admin/threat-packs`), and CI release bundling (`.github/workflows/policy-pack-release.yml`).
+  ```bash
+  python3 scripts/validate_rule_packs.py --check
+  ```
 - **CI/CD Quality Gate & Admin Trigger:**
   ```bash
   PYTHONPATH=src python3 evals/run_evals.py --output-dir evals/reports
   ```
-  Exports structured [`eval_report.json`](evals/reports/eval_report.json) and [`eval_report.md`](evals/reports/eval_report.md) with per-category pass rates, security block rate, false-positive rate, `p50`/`p95` latency percentiles, and non-zero exit code on threshold breach (also triggerable live via `POST /v1/admin/evals/run`).
+  Exports structured [`eval_report.json`](evals/reports/eval_report.json) and [`eval_report.md`](evals/reports/eval_report.md) with per-category pass rates, security block rate, false-positive rate, `p50`/`p95` latency percentiles, policy bundle provenance, and non-zero exit code on threshold breach (also triggerable live via `POST /v1/admin/evals/run`).
 
 ---
 
@@ -118,8 +123,8 @@ docker compose up --build
 
 ## Documentation & Verification Pack
 - **Global AI Governance Traceability Matrix:** [`docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md`](docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md) (OWASP LLM 2025, NIST AI RMF, ISO/IEC 42001, EU AI Act, and Thailand PDPA/CCA mapping + MCP architecture diagram)
-- **Interactive Admin Operational & Compliance Guide:** [`docs/Thai-AI-Gateway-Admin-Guide.html`](docs/Thai-AI-Gateway-Admin-Guide.html) (copy-paste CLI runbooks, MCP HITL & Eval operations, checklist progress, Print/PDF export)
-- **UAT & Compliance Test Workbook (.xlsx):** [`docs/Thai-AI-Gateway-Test-Procedure.xlsx`](docs/Thai-AI-Gateway-Test-Procedure.xlsx) (20-case core scorecard + automated MCP/Eval verification coverage via `tests/` and `evals/`)
+- **Interactive Admin Operational & Compliance Guide:** [`docs/Thai-AI-Gateway-Admin-Guide.html`](docs/Thai-AI-Gateway-Admin-Guide.html) (copy-paste CLI runbooks, Frontier Threat Packs & Policy-as-Code evolution, MCP HITL & 50-case Eval operations, checklist progress, Print/PDF export)
+- **UAT & Compliance Test Workbook (.xlsx):** [`docs/Thai-AI-Gateway-Test-Procedure.xlsx`](docs/Thai-AI-Gateway-Test-Procedure.xlsx) (28-case UAT scorecard covering core PDPA/CCA/FinOps/Optimizer, MCP HITL, 50-case Eval Gate, and Frontier CBRN & PQC HNDL threat packs)
 
 ### Horizontal Scaling Reference
 - Kubernetes Deployment + HPA (`2–12` replicas): [`deploy/kubernetes/deployment.yaml`](deploy/kubernetes/deployment.yaml)

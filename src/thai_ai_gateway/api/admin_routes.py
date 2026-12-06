@@ -10,6 +10,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from ..pipeline import GatewayPipeline
+from ..security.threat_pack_engine import ThreatPackError, VALID_PACK_MODES
 
 
 def require_admin_key(x_admin_key: str = Header(default="")) -> None:
@@ -95,6 +96,10 @@ class McpApprovalDecisionIn(BaseModel):
     action: str = "approve"  # approve | reject
     decided_by: str = "security-admin"
     decision_note: str = ""
+
+
+class ThreatPackModeIn(BaseModel):
+    mode: str = "enforce"  # enforce | shadow | disabled
 
 
 class EvalRunRequestIn(BaseModel):
@@ -299,5 +304,38 @@ def create_admin_router(pipeline: GatewayPipeline) -> APIRouter:
         if pipeline._latest_eval_report is None:
             return {"status": "not_run", "message": "POST /v1/admin/evals/run to execute the offline red-team & quality suite."}
         return pipeline._latest_eval_report
+
+    # --- Version-Controlled Frontier Threat Rule Packs (Policy-as-Code) ---
+    @router.get("/threat-packs")
+    def list_threat_packs() -> Dict[str, Any]:
+        policy = pipeline.store.get_policy("threat_packs_policy")
+        return {**pipeline.threat_packs.list_packs(policy), "policy": policy}
+
+    @router.put("/threat-packs/{pack_id}/mode")
+    def set_threat_pack_mode(pack_id: str, body: ThreatPackModeIn) -> Dict[str, Any]:
+        mode = body.mode.strip().lower()
+        if mode not in VALID_PACK_MODES:
+            raise HTTPException(status_code=400, detail=f"mode must be one of {VALID_PACK_MODES}")
+        policy = pipeline.store.get_policy("threat_packs_policy")
+        known_ids = {p["pack_id"] for p in pipeline.threat_packs.list_packs(policy)["packs"]}
+        if pack_id not in known_ids:
+            raise HTTPException(status_code=404, detail=f"Unknown threat pack '{pack_id}'")
+        overrides = dict(policy.get("pack_overrides", {}) or {})
+        overrides[pack_id] = mode
+        policy["pack_overrides"] = overrides
+        pipeline.store.set_policy("threat_packs_policy", policy)
+        return {**pipeline.threat_packs.list_packs(policy), "policy": policy}
+
+    @router.post("/threat-packs/reload")
+    def reload_threat_packs() -> Dict[str, Any]:
+        policy = pipeline.store.get_policy("threat_packs_policy")
+        try:
+            loaded = pipeline.threat_packs.reload(
+                manifest_path=policy.get("manifest_path") or None,
+                verify_checksums=bool(policy.get("verify_checksums", True)),
+            )
+        except ThreatPackError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {**loaded, "reloaded": True, "policy": policy}
 
     return router

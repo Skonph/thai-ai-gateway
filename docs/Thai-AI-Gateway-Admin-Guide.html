@@ -153,11 +153,11 @@
   <header class="topbar">
     <div>
       <h1>Thai Enterprise AI Security, Compliance &amp; FinOps Gateway — Admin Operational Guide</h1>
-      <p>Operator Runbook: Local Docker/Colima Setup, PII/PDPA Customization, CCA B.E. 2560 &amp; Sec. 112 Guardrails, OU/User Quotas, Token Optimizer &amp; Scaling</p>
+      <p>Operator Runbook: Local Docker/Colima Setup, PII/PDPA Customization, CCA B.E. 2560 &amp; Sec. 112 Guardrails, Frontier Threat Packs, MCP Tool Guard, OU/User Quotas &amp; Token Optimizer</p>
     </div>
     <div class="badge-row">
-      <span class="pill">PDPA • CCA 2560 • Sec. 112</span>
-      <span class="pill pill-blue">Virtual Key FinOps • 5-Stage Token Optimizer</span>
+      <span class="pill">PDPA • CCA 2560 • Sec. 112 • CBRN/PQC</span>
+      <span class="pill pill-blue">MCP Guard • Policy-as-Code • 50-Case Eval Gate</span>
     </div>
   </header>
 
@@ -183,8 +183,9 @@
         <a href="#sec4"><span class="sec-num">4.</span> Virtual Keys, Quotas &amp; FinOps</a>
         <a href="#sec5"><span class="sec-num">5.</span> 5-Stage Token Optimizer Tuning</a>
         <a href="#sec6"><span class="sec-num">6.</span> MCP Tool Guard &amp; HITL Approvals</a>
-        <a href="#sec7"><span class="sec-num">7.</span> Offline Eval Harness &amp; Governance Map</a>
-        <a href="#sec8"><span class="sec-num">8.</span> Commercial Scale &amp; Troubleshooting</a>
+        <a href="#sec7"><span class="sec-num">7.</span> Frontier Threat Packs &amp; Policy-as-Code</a>
+        <a href="#sec8"><span class="sec-num">8.</span> Offline Eval Harness &amp; Governance Map</a>
+        <a href="#sec9"><span class="sec-num">9.</span> Commercial Scale &amp; Troubleshooting</a>
       </nav>
     </aside>
 
@@ -192,7 +193,7 @@
       <!-- SECTION 0 -->
       <section class="card" id="sec0">
         <h2><span class="sec-tag">Overview</span> 0. Architecture &amp; Thailand Legal Compliance Matrix</h2>
-        <p>Every request through <code>POST /v1/chat/completions</code> passes sequentially through 9 deterministic stages: <b>Virtual Key Auth</b> → <b>User/OU Quota &amp; RPM Pre-Flight</b> → <b>CCA Sec. 15 Takedown Quarantine</b> → <b>Injection Guard + Custom Blacklist + CCA 2560 + Sec. 112 (Inbound)</b> → <b>Customizable PII/PDPA Engine</b> → <b>5-Stage Token Optimizer &amp; ACL Semantic Cache</b> → <b>Hybrid Bedrock TH / Edge Router</b> → <b>Outbound Compliance &amp; PII Screen</b> → <b>FinOps Ledger + SHA-256 Sec. 26 Traffic Log</b>.</p>
+        <p>Every request through <code>POST /v1/chat/completions</code> passes sequentially through 9 deterministic stages: <b>Virtual Key Auth</b> → <b>User/OU Quota &amp; RPM Pre-Flight</b> → <b>CCA Sec. 15 Takedown Quarantine</b> → <b>Injection Guard + Custom Blacklist + CCA 2560 + Sec. 112 + Frontier Threat Packs (CBRN &amp; Crypto/PQC HNDL, Inbound)</b> → <b>Customizable PII/PDPA Engine</b> → <b>5-Stage Token Optimizer &amp; ACL Semantic Cache</b> → <b>Hybrid Bedrock TH / Edge Router</b> → <b>Outbound Compliance, Frontier Threat Packs &amp; PII Screen</b> → <b>FinOps Ledger + SHA-256 Sec. 26 Traffic Log</b>.</p>
 
         <table>
           <thead>
@@ -204,8 +205,8 @@
           </thead>
           <tbody>
             <tr>
-              <td><b>Thailand PDPA (Custom PII)</b></td>
-              <td>Thai ID (mod-11), Thai Mobile, Email, Credit Card (Luhn), Bank Acct, Passport, AWS/API Keys + Custom Regex. Actions: <code>block</code>, <code>mask_full</code>, <code>mask_partial</code>, <code>audit_only</code>.</td>
+              <td><b>Thailand PDPA (Custom PII &amp; Private Keys)</b></td>
+              <td>Thai ID (mod-11), Thai Mobile, Email, Credit Card (Luhn), Bank Acct, Passport, AWS/API Keys, <code>PRIVATE_KEY_BLOCK</code> (PEM/OpenSSH/PGP hard-block) + Custom Regex. Actions: <code>block</code>, <code>mask_full</code>, <code>mask_partial</code>, <code>audit_only</code>.</td>
               <td><code>PUT /v1/admin/policy/pii</code><br/><code>POST /v1/admin/policy/pii/custom</code></td>
             </tr>
             <tr>
@@ -250,12 +251,17 @@
             </tr>
             <tr>
               <td><b>MCP Tool Guard &amp; HITL (OWASP LLM06)</b></td>
-              <td>Deny-by-default tool registry, OU/role RBAC, bidirectional argument &amp; output DLP/injection screen, HITL approval gate for privileged tools, SHA-256 chain logging.</td>
+              <td>Deny-by-default tool registry, OU/role RBAC, bidirectional argument &amp; output DLP/injection/Frontier Threat screening, HITL approval gate for privileged tools, SHA-256 chain logging.</td>
               <td><code>POST /v1/mcp/authorize</code><br/><code>POST /v1/mcp/tools/call</code><br/><code>POST /v1/admin/mcp/approvals/{id}</code></td>
             </tr>
             <tr>
+              <td><b>Frontier Threat Rule Packs (CBRN &amp; PQC HNDL)</b></td>
+              <td>SemVer + SHA-256 verified EN/TH rule packs blocking CBRN/biosecurity weaponization, offensive cryptanalysis, private-key harvesting, TLS traffic stockpiling (HNDL), and ML-KEM downgrade attacks (<code>enforce</code>/<code>shadow</code>/<code>disabled</code>).</td>
+              <td><code>config/rule_packs/manifest.json</code><br/><code>GET /v1/admin/threat-packs</code><br/><code>scripts/validate_rule_packs.py --check</code></td>
+            </tr>
+            <tr>
               <td><b>Offline Red-Team Eval Gate (NIST Measure)</b></td>
-              <td>Zero-dependency 38-case adversarial, PDPA, Thai Law, MCP, ACL cache &amp; RAG faithfulness harness generating <code>eval_report.json</code> / <code>.md</code>.</td>
+              <td>Zero-dependency 50-case adversarial, PDPA, Thai Law, MCP, Frontier CBRN/PQC HNDL, ACL cache &amp; RAG faithfulness harness generating <code>eval_report.json</code> / <code>.md</code> with <code>policy_bundle_version</code> &amp; <code>policy_bundle_sha256</code> provenance.</td>
               <td><code>python3 evals/run_evals.py</code><br/><code>POST /v1/admin/evals/run</code></td>
             </tr>
           </tbody>
@@ -266,14 +272,15 @@
       <section class="card" id="sec1">
         <h2><span class="sec-tag sec-tag-go">Quickstart</span> 1. Local Docker / Colima Startup &amp; Health Check</h2>
         <ul class="checklist">
-          <li><input type="checkbox" id="tgw-1" /><label for="tgw-1"><b>1.1 Run offline unit &amp; E2E suite (0 external dependencies):</b> Verify all 15 unit tests pass locally before containerizing.</label></li>
+          <li><input type="checkbox" id="tgw-1" /><label for="tgw-1"><b>1.1 Validate Policy-as-Code packs &amp; run offline unit/E2E suite (0 external dependencies):</b> Verify <code>validate_rule_packs.py --check</code> and all 31 unit &amp; integration tests pass locally before containerizing.</label></li>
           <li><input type="checkbox" id="tgw-2" /><label for="tgw-2"><b>1.2 Build &amp; start gateway container on Apple Silicon / Colima:</b> Purge any mismatched platform digest of <code>python:3.11-slim</code> and launch port <code>8000</code>.</label></li>
           <li><input type="checkbox" id="tgw-3" /><label for="tgw-3"><b>1.3 Verify Web Console &amp; Swagger API:</b> Open <code>http://localhost:8000/</code> and <code>http://localhost:8000/docs</code>.</label></li>
         </ul>
 
         <div class="code-wrap">
-          <div class="code-head"><span>zsh — Run 15 unit/E2E tests locally</span><button class="copy-btn">Copy</button></div>
+          <div class="code-head"><span>zsh — Validate rule packs &amp; run 31 unit/E2E tests locally</span><button class="copy-btn">Copy</button></div>
           <pre>cd /path/to/thai-ai-gateway
+python3 scripts/validate_rule_packs.py --check
 PYTHONPATH=src python3 -m unittest discover -s tests -v</pre>
         </div>
 
@@ -299,7 +306,7 @@ curl -s http://localhost:8000/ready && echo ""</pre>
         <h2><span class="sec-tag">Capability 1</span> 2. Customizing PII / PDPA Screening Rules</h2>
         <p>Configure per-entity enforcement in <b>Tab 2 (PII / PDPA Policy)</b> or via REST API. Supported modes per entity: <code>mask_partial</code> (preserve domain or last 4 digits), <code>mask_full</code> (<code>[REDACTED_*]</code>), <code>block</code> (reject pre-egress), and <code>audit_only</code> (log without modifying).</p>
         <ul class="checklist">
-          <li><input type="checkbox" id="tgw-4" /><label for="tgw-4"><b>2.1 Inspect current built-in + custom PII policy:</b> Confirm <code>THAI_NATIONAL_ID</code>, <code>THAI_MOBILE</code>, <code>EMAIL</code>, and <code>CREDIT_CARD</code> default to <code>mask_partial</code> while keys default to <code>block</code>.</label></li>
+          <li><input type="checkbox" id="tgw-4" /><label for="tgw-4"><b>2.1 Inspect current built-in + custom PII policy:</b> Confirm <code>THAI_NATIONAL_ID</code>, <code>THAI_MOBILE</code>, <code>EMAIL</code>, and <code>CREDIT_CARD</code> default to <code>mask_partial</code> while <code>AWS_ACCESS_KEY</code>, <code>API_SECRET_TOKEN</code>, and <code>PRIVATE_KEY_BLOCK</code> (PEM/OpenSSH/PGP) default to <code>block</code>.</label></li>
           <li><input type="checkbox" id="tgw-5" /><label for="tgw-5"><b>2.2 Add a custom organization PII regex rule (example: Employee ID):</b> Create <code>EMP-\d{6}</code> preserving prefix <code>4</code> and suffix <code>2</code>.</label></li>
         </ul>
 
@@ -394,7 +401,7 @@ curl -s -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/finops/exp
             <tr><td>2</td><td>Lossless JSON &amp; Whitespace Compaction</td><td>Uses <code>json.loads</code> → compact <code>json.dumps</code> (exact semantic equivalence).</td></tr>
             <tr><td>3</td><td>RAG Dedup &amp; Budget Pruning</td><td>Eliminates 80%+ duplicate text chunks first, then keeps highest-relevance chunks within budget.</td></tr>
             <tr><td>4</td><td>Sliding-Window History Compression</td><td>Keeps system instructions and the latest 6 conversation turns verbatim; summarizes only stale middle turns.</td></tr>
-            <tr><td>5</td><td>Prompt Cache Checkpoint &amp; Auto-Model</td><td>Flags system prompts &ge; 1,024 tokens with Bedrock <code>cachePoint</code>; routes <code>model="auto"</code> based on prompt complexity.</td></tr>
+            <tr><td>5</td><td>Prompt Cache Checkpoint &amp; Auto-Model</td><td>Flags system prompts &ge; 1,024 tokens with Bedrock <code>cachePoint</code>; <code>model="auto"</code> selects the lowest-cost reliable LLM (<code>select_optimal_model</code> backed by verified Cloudflare Workers AI &amp; Bedrock rates).</td></tr>
           </tbody>
         </table>
       </section>
@@ -402,7 +409,7 @@ curl -s -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/finops/exp
       <!-- SECTION 6 -->
       <section class="card" id="sec6">
         <h2><span class="sec-tag">Capability 5</span> 6. MCP Tool Policy Guard &amp; Human-in-the-Loop (HITL) Approvals</h2>
-        <p>Inspect MCP tool policies, queue items, and invoke test calls via <b>Tab 6 (MCP Guard &amp; Evals)</b> or the REST endpoints below. Unregistered tools are denied by default; <code>privileged_external</code> and destructive tools require human approval bound to the canonical redacted argument SHA-256 digest.</p>
+        <p>Inspect MCP tool policies, queue items, and invoke test calls via <b>Tab 6 (MCP Guard &amp; Evals)</b> or the REST endpoints below. Unregistered tools are denied by default; <code>privileged_external</code> and destructive tools require human approval bound to the canonical redacted argument SHA-256 digest. Both MCP tool arguments and tool outputs are screened bidirectionally against PII/PDPA, prompt injection, Thai law, and Frontier Threat Packs.</p>
         <ul class="checklist">
           <li><input type="checkbox" id="tgw-11" /><label for="tgw-11"><b>6.1 Verify deny-by-default &amp; authorized read-only MCP call:</b> Confirm unregistered tools return <code>decision: "deny"</code> while authorized tools mask PII arguments.</label></li>
           <li><input type="checkbox" id="tgw-12" /><label for="tgw-12"><b>6.2 Complete HITL approval workflow:</b> Trigger a <code>privileged_external</code> tool call, approve its <code>approval_id</code> via Admin API/UI, and replay execution cleanly.</label></li>
@@ -432,10 +439,49 @@ curl -s -H "X-Admin-Key: ${ADMIN_KEY}" "http://localhost:8000/v1/admin/mcp/appro
 
       <!-- SECTION 7 -->
       <section class="card" id="sec7">
-        <h2><span class="sec-tag sec-tag-go">Capability 6</span> 7. Automated Offline Red-Team Eval &amp; Global Governance Mapping</h2>
-        <p>Run the 38-case zero-dependency red-team, PDPA, Thai law, MCP, ACL isolation, RAG faithfulness, and optimizer fidelity harness from CLI (CI gate) or Admin API, and review full control traceability against <b>OWASP LLM (2025)</b>, <b>NIST AI RMF 1.0</b>, <b>ISO/IEC 42001</b>, and the <b>EU AI Act</b> in <code>docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md</code>.</p>
+        <h2><span class="sec-tag sec-tag-warn">Capability 6</span> 7. Frontier Threat Rule Packs &amp; Policy-as-Code Evolution</h2>
+        <p>Version-controlled JSON rule packs in <code>config/rule_packs/</code> (governed by <code>config/rule_packs/manifest.json</code>, <code>.github/CODEOWNERS</code>, and <code>.github/workflows/policy-pack-release.yml</code>) defend bidirectionally across chat prompts, LLM completions, and MCP tool payloads while preserving benign biosecurity education and NIST FIPS 203/204/205 PQC migration discussions.</p>
+        <table>
+          <thead><tr><th>Pack ID &amp; SemVer</th><th>Statute / Domain</th><th>Rollout Modes &amp; Governance Controls</th></tr></thead>
+          <tbody>
+            <tr><td><code>cbrn_bio@1.0.0</code><br/>(<code>cbrn_bio_v1.json</code>)</td><td><code>FRONTIER_CBRN_BIO_POLICY</code><br/>EN/TH CBRN weaponization &amp; gene synthesis/biosafety screening evasion</td><td>Default: <code>enforce</code>. Supports <code>shadow</code> (audit/warning telemetry without blocking) and <code>disabled</code>. Base64-decoded + bidirectional Chat &amp; MCP enforcement.</td></tr>
+            <tr><td><code>crypto_pqc_hndl@1.0.0</code><br/>(<code>crypto_pqc_hndl_v1.json</code>)</td><td><code>OFFENSIVE_CRYPTO_PQC_HNDL_POLICY</code><br/>Key recovery, side-channel exploits, bulk TLS HNDL harvesting, ML-KEM downgrade attacks</td><td>Default: <code>enforce</code>. Paired with <code>PRIVATE_KEY_BLOCK</code> in <code>pii_engine.py</code>. Preserves benign NIST FIPS 203/204/205 &amp; executive HNDL discussions.</td></tr>
+          </tbody>
+        </table>
         <ul class="checklist">
-          <li><input type="checkbox" id="tgw-13" /><label for="tgw-13"><b>7.1 Execute offline CI eval gate:</b> Run <code>python3 evals/run_evals.py --output-dir evals/reports</code> and verify exit code <code>0</code> with 100% security block rate and 0% false positives.</label></li>
+          <li><input type="checkbox" id="tgw-13" /><label for="tgw-13"><b>7.1 Run Policy-as-Code validator gate:</b> Confirm SemVer, SHA-256 manifest matching, static + <code>&lt;5ms</code> runtime ReDoS checks, Base64 checks, and all embedded <code>must_block</code>/<code>must_allow</code> vectors pass.</label></li>
+          <li><input type="checkbox" id="tgw-14" /><label for="tgw-14"><b>7.2 Manage rollout modes &amp; hot-reload in Tab 6 / Admin API:</b> Switch a pack to <code>shadow</code>, restore to <code>enforce</code>, and trigger verified <code>POST /v1/admin/threat-packs/reload</code> without restarting the gateway.</label></li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-head"><span>zsh — Validate / Update Checksums, Inspect Threat Packs, Toggle Shadow/Enforce &amp; Release Tag</span><button class="copy-btn">Copy</button></div>
+          <pre>ADMIN_KEY="tgw-admin-change-me-in-prod"
+
+# 1. Policy-as-Code CI gate (SemVer, SHA-256, ReDoS &lt;5ms, embedded test vectors)
+python3 scripts/validate_rule_packs.py --check
+# After editing a rule pack JSON, bump SemVer then refresh manifest checksums:
+# python3 scripts/validate_rule_packs.py --update-checksums
+
+# 2. List loaded packs, SemVer, SHA-256 checksums, and effective modes
+curl -s -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/threat-packs | python3 -m json.tool
+
+# 3. Progressive rollout: toggle shadow mode, then restore enforce
+curl -s -X PUT http://localhost:8000/v1/admin/threat-packs/crypto_pqc_hndl/mode \
+  -H "X-Admin-Key: ${ADMIN_KEY}" -H "Content-Type: application/json" -d '{"mode":"shadow"}' | python3 -m json.tool
+curl -s -X PUT http://localhost:8000/v1/admin/threat-packs/crypto_pqc_hndl/mode \
+  -H "X-Admin-Key: ${ADMIN_KEY}" -H "Content-Type: application/json" -d '{"mode":"enforce"}' | python3 -m json.tool
+
+# 4. SHA-256 verified hot-reload + CI release tarball trigger
+curl -s -X POST -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/threat-packs/reload | python3 -m json.tool
+# git tag policy-v1.0.0 &amp;&amp; git push origin policy-v1.0.0</pre>
+        </div>
+      </section>
+
+      <!-- SECTION 8 -->
+      <section class="card" id="sec8">
+        <h2><span class="sec-tag sec-tag-go">Capability 7</span> 8. Automated Offline Red-Team Eval &amp; Global Governance Mapping</h2>
+        <p>Run the 50-case zero-dependency red-team, PDPA, Thai law, MCP, Frontier CBRN/PQC HNDL, ACL isolation, RAG faithfulness, and optimizer fidelity harness from CLI (CI gate) or Admin API. Every report stamps <code>policy_bundle_version</code> and <code>policy_bundle_sha256</code> alongside traceability against <b>OWASP LLM (2025)</b>, <b>NIST AI RMF 1.0</b>, <b>ISO/IEC 42001</b>, and the <b>EU AI Act (incl. Art. 51/55)</b> in <code>docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md</code>.</p>
+        <ul class="checklist">
+          <li><input type="checkbox" id="tgw-15" /><label for="tgw-15"><b>8.1 Execute offline CI eval gate:</b> Run <code>python3 evals/run_evals.py --output-dir evals/reports</code> and verify exit code <code>0</code> with <code>50/50</code> pass, 100% security block rate, and 0% false positives.</label></li>
         </ul>
         <div class="code-wrap">
           <div class="code-head"><span>zsh — Run Offline Red-Team Eval CLI &amp; Live Admin Endpoint</span><button class="copy-btn">Copy</button></div>
@@ -450,15 +496,16 @@ curl -s -X POST http://localhost:8000/v1/admin/evals/run \
         </div>
       </section>
 
-      <!-- SECTION 8 -->
-      <section class="card" id="sec8">
-        <h2><span class="sec-tag">Production</span> 8. Commercial Scaling, Troubleshooting &amp; GitHub Push</h2>
+      <!-- SECTION 9 -->
+      <section class="card" id="sec9">
+        <h2><span class="sec-tag">Production</span> 9. Commercial Scaling, Troubleshooting &amp; GitHub Push</h2>
         <table>
           <thead><tr><th>Issue</th><th>Cause</th><th>Resolution</th></tr></thead>
           <tbody>
             <tr><td><code>docker build</code> fails with <code>content digest not found</code></td><td>Colima cached <code>linux/amd64</code> base image from ECS builds.</td><td>Run <code>docker rmi -f python:3.11-slim &amp;&amp; docker build --pull -t thai-ai-gateway:latest .</code></td></tr>
             <tr><td><code>unknown flag: --build</code> on <code>docker compose</code></td><td>Homebrew <code>docker</code> CLI lacks compose plugin.</td><td>Use plain <code>docker build</code> + <code>docker run</code>, or <code>brew install docker-compose</code>.</td></tr>
-            <tr><td>Admin Console returns 401 on tabs 2–5</td><td><code>X-Admin-Key</code> header does not match <code>ADMIN_API_KEY</code> in <code>.env</code>.</td><td>Copy <code>ADMIN_API_KEY</code> from <code>.env</code> into top-right input and click <b>Connect / Sync</b>.</td></tr>
+            <tr><td>Admin Console returns 401 on tabs 2–6</td><td><code>X-Admin-Key</code> header does not match <code>ADMIN_API_KEY</code> in <code>.env</code>.</td><td>Copy <code>ADMIN_API_KEY</code> from <code>.env</code> into top-right input and click <b>Connect / Sync</b>.</td></tr>
+            <tr><td><code>ThreatPackError: SHA-256 mismatch</code> on startup or reload</td><td>Rule pack JSON modified without updating <code>config/rule_packs/manifest.json</code> checksum.</td><td>Run <code>python3 scripts/validate_rule_packs.py --update-checksums</code> and re-verify before reloading.</td></tr>
             <tr><td>Sim vs Live Bedrock / Cloudflare</td><td>Cloud credentials blank in <code>.env</code>.</td><td>Set AWS credentials / Cloudflare token in <code>.env</code> and restart container for live upstream calls.</td></tr>
           </tbody>
         </table>

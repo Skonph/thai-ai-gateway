@@ -22,8 +22,11 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Validate Policy-as-Code Rule Packs (SemVer, SHA-256, ReDoS, Test Vectors)
+        run: python3 scripts/validate_rule_packs.py --check
+
       - name: Bytecode & syntax check
-        run: python3 -m compileall -q src tests evals
+        run: python3 -m compileall -q src tests evals scripts
 
       - name: Run zero-dependency unit & integration test suite
         run: PYTHONPATH=src python3 -m unittest discover -s tests -v
