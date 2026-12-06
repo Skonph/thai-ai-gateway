@@ -200,10 +200,11 @@ jobs:
           \`\`\`
           EOF
 
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" dist/* --clobber
+          if gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --repo "${{ github.repository }}" --clobber
           else
             gh release create "${TAG}" dist/* \
+              --repo "${{ github.repository }}" \
               --title "Frontier Policy Bundle ${TAG}" \
               --notes-file release_notes.md \
               ${PRE_FLAG}
