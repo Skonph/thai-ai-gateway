@@ -4,17 +4,27 @@ on:
   push:
     tags:
       - "policy-v*"
-    paths:
-      - "config/rule_packs/**"
-      - "scripts/validate_rule_packs.py"
   workflow_dispatch:
+    inputs:
+      release_channel:
+        description: "Bundle verification channel (canary runs shadow->enforce gate)"
+        required: true
+        default: "canary"
+        type: choice
+        options:
+          - canary
+          - stable
 
 permissions:
   contents: read
 
 jobs:
-  build-and-verify-policy-bundle:
+  verify-and-package:
     runs-on: ubuntu-latest
+    outputs:
+      release_ver: ${{ steps.meta.outputs.release_ver }}
+      bundle_version: ${{ steps.meta.outputs.bundle_version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,26 +34,177 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Verify Tag-to-Manifest SemVer Parity & Release Channel
+        id: meta
+        shell: bash
+        run: |
+          BUNDLE_VER=$(python3 -c "import json; print(json.load(open('config/rule_packs/manifest.json'))['bundle_version'])")
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG_NAME="${{ github.ref_name }}"
+            TAG_VER="${TAG_NAME#policy-v}"
+            TAG_BASE="${TAG_VER%%-*}"
+            if [[ "${TAG_VER}" == *-* ]]; then
+              IS_PRE="true"
+              CHANNEL="canary"
+              if [ "${TAG_VER}" != "${BUNDLE_VER}" ] && [ "${TAG_BASE}" != "${BUNDLE_VER}" ]; then
+                echo "ERROR: Canary tag ${TAG_NAME} base version (${TAG_BASE}) does not match manifest bundle_version (${BUNDLE_VER})" >&2
+                exit 1
+              fi
+            else
+              IS_PRE="false"
+              CHANNEL="stable"
+              if [ "${TAG_VER}" != "${BUNDLE_VER}" ]; then
+                echo "ERROR: Stable tag ${TAG_NAME} (${TAG_VER}) must equal manifest bundle_version (${BUNDLE_VER})" >&2
+                exit 1
+              fi
+            fi
+            REL_VER="${TAG_VER}"
+          else
+            CHANNEL="${{ inputs.release_channel || 'canary' }}"
+            if [ "${CHANNEL}" = "canary" ]; then
+              IS_PRE="true"
+              REL_VER="${BUNDLE_VER}-canary.${{ github.run_number }}"
+            else
+              IS_PRE="false"
+              REL_VER="${BUNDLE_VER}"
+            fi
+          fi
+          echo "bundle_version=${BUNDLE_VER}" >> "$GITHUB_OUTPUT"
+          echo "release_ver=${REL_VER}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "Release metadata: ver=${REL_VER} bundle=${BUNDLE_VER} channel=${CHANNEL} prerelease=${IS_PRE}"
+
       - name: Validate Frontier Threat Rule Packs (SemVer, SHA-256, ReDoS, Vectors)
         run: python3 scripts/validate_rule_packs.py --check
 
-      - name: Run full test & offline red-team eval gate
+      - name: Run unit, integration & offline red-team eval CI gate
         run: |
+          python3 -m compileall -q src tests evals scripts
           PYTHONPATH=src python3 -m unittest discover -s tests -v
           PYTHONPATH=src python3 evals/run_evals.py --output-dir evals/reports
 
-      - name: Package versioned immutable policy bundle tarball & SHA256SUMS
+      - name: Package Versioned Bundle Tarball, Provenance Metadata & SHA256SUMS
+        env:
+          REL_VER: ${{ steps.meta.outputs.release_ver }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          IS_PRE: ${{ steps.meta.outputs.is_prerelease }}
+          GIT_REF: ${{ github.ref_name }}
+          GIT_SHA: ${{ github.sha }}
+        shell: bash
         run: |
-          BUNDLE_VER=$(python3 -c "import json; print(json.load(open('config/rule_packs/manifest.json'))['bundle_version'])")
           mkdir -p dist
-          TAR_NAME="thai-ai-gateway-policy-bundle-v${BUNDLE_VER}.tar.gz"
+          TAR_NAME="thai-ai-gateway-policy-bundle-v${REL_VER}.tar.gz"
           tar -czf "dist/${TAR_NAME}" -C config rule_packs
-          cp evals/reports/eval_report.md "dist/eval_report-v${BUNDLE_VER}.md"
-          (cd dist && sha256sum "${TAR_NAME}" "eval_report-v${BUNDLE_VER}.md" > SHA256SUMS)
+          cp evals/reports/eval_report.md "dist/eval_report-v${REL_VER}.md"
+          python3 - <<'PY' > "dist/policy-provenance-v${REL_VER}.json"
+          import hashlib, json, os
+          from pathlib import Path
+          manifest_bytes = Path("config/rule_packs/manifest.json").read_bytes()
+          manifest = json.loads(manifest_bytes.decode("utf-8"))
+          eval_rep = json.loads(Path("evals/reports/eval_report.json").read_text(encoding="utf-8"))
+          prov = {
+              "release_version": os.environ["REL_VER"],
+              "channel": os.environ["CHANNEL"],
+              "prerelease": os.environ["IS_PRE"] == "true",
+              "git_ref": os.environ["GIT_REF"],
+              "git_sha": os.environ["GIT_SHA"],
+              "bundle_id": manifest.get("bundle_id"),
+              "bundle_version": manifest.get("bundle_version"),
+              "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest().lower(),
+              "packs": [
+                  {
+                      "pack_id": p["pack_id"],
+                      "version": p["version"],
+                      "mode": p.get("mode", "enforce"),
+                      "sha256": p["sha256"],
+                      "statute": p.get("statute"),
+                  }
+                  for p in manifest.get("packs", [])
+              ],
+              "eval_summary": eval_rep.get("summary", {}),
+          }
+          print(json.dumps(prov, indent=2, ensure_ascii=False))
+          PY
+          (cd dist && sha256sum "${TAR_NAME}" "eval_report-v${REL_VER}.md" "policy-provenance-v${REL_VER}.json" > SHA256SUMS)
+
+      - name: Run Automated Canary Rollout Gate (Tarball -> Shadow -> Hot-Reload -> Enforce)
+        shell: bash
+        run: |
+          REL_VER="${{ steps.meta.outputs.release_ver }}"
+          TAR_NAME="thai-ai-gateway-policy-bundle-v${REL_VER}.tar.gz"
+          PYTHONPATH=src python3 scripts/canary_rollout_check.py \
+            --tarball "dist/${TAR_NAME}" \
+            --checksums dist/SHA256SUMS \
+            --report-out "dist/canary-verification-v${REL_VER}.json"
+          (cd dist && sha256sum "canary-verification-v${REL_VER}.json" >> SHA256SUMS)
+          (cd dist && sha256sum -c SHA256SUMS)
           ls -lh dist
 
-      - name: Upload versioned policy bundle artifact
+      - name: Upload verified bundle & canary evidence artifact
         uses: actions/upload-artifact@v4
         with:
           name: frontier-policy-bundle
           path: dist/
+
+  publish-github-release:
+    needs: verify-and-package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified bundle artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frontier-policy-bundle
+          path: dist
+
+      - name: Verify SHA256SUMS pre-publish (defense-in-depth)
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+
+      - name: Publish immutable GitHub Release (${{ github.ref_name }})
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          REL_VER="${{ needs.verify-and-package.outputs.release_ver }}"
+          IS_PRE="${{ needs.verify-and-package.outputs.is_prerelease }}"
+          TAG="${{ github.ref_name }}"
+          PRE_FLAG=""
+          STAGE_LABEL="Production Stable Release"
+          if [ "${IS_PRE}" = "true" ]; then
+            PRE_FLAG="--prerelease"
+            STAGE_LABEL="Canary Pre-Release (Shadow -> Enforce Verified)"
+          fi
+          cat > release_notes.md <<EOF
+          ## Frontier Threat Policy Bundle \`${TAG}\` (${STAGE_LABEL})
+
+          - **Manifest Bundle Version:** \`v${{ needs.verify-and-package.outputs.bundle_version }}\`
+          - **Checks Passed:** \`validate_rule_packs.py --check\`, unit & integration suite, 50-case offline red-team eval gate, and two-phase \`shadow -> enforce\` canary tarball rollout check.
+
+          ### Included Assets
+          - \`thai-ai-gateway-policy-bundle-v${REL_VER}.tar.gz\` — Immutable SemVer rule packs + \`manifest.json\`
+          - \`SHA256SUMS\` — Cryptographic digests for all release assets
+          - \`canary-verification-v${REL_VER}.json\` — Automated canary \`shadow -> enforce\` & audit-chain verification proof
+          - \`policy-provenance-v${REL_VER}.json\` — Git commit, manifest SHA-256 & per-pack checksums
+          - \`eval_report-v${REL_VER}.md\` — 50-case adversarial red-team & quality report
+
+          ### Deploy / Rollout Verification
+          \`\`\`bash
+          sha256sum -c SHA256SUMS
+          tar -xzf thai-ai-gateway-policy-bundle-v${REL_VER}.tar.gz -C config/
+          curl -s -X POST -H "X-Admin-Key: \${ADMIN_KEY}" http://localhost:8000/v1/admin/threat-packs/reload
+          \`\`\`
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+          else
+            gh release create "${TAG}" dist/* \
+              --title "Frontier Policy Bundle ${TAG}" \
+              --notes-file release_notes.md \
+              ${PRE_FLAG}
+          fi

@@ -1,7 +1,11 @@
 import base64
+import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
+import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -129,6 +133,45 @@ class ThreatPackEngineTests(unittest.TestCase):
             self.assertTrue(chain["valid"], chain)
         finally:
             store.close()
+
+    def test_canary_rollout_verifier_shadow_to_enforce_and_tar_slip_protection(self):
+        scripts_dir = str(REPO_ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from canary_rollout_check import CanaryVerificationError, run_canary_verification
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            tar_path = dist / "thai-ai-gateway-policy-bundle-v1.0.0-canary.1.tar.gz"
+            with tarfile.open(tar_path, "w:gz") as tf:
+                tf.add(MANIFEST_SRC.parent, arcname="rule_packs")
+
+            tar_sha = hashlib.sha256(tar_path.read_bytes()).hexdigest()
+            sums_path = dist / "SHA256SUMS"
+            sums_path.write_text(f"{tar_sha}  {tar_path.name}\n", encoding="utf-8")
+
+            report = run_canary_verification(tar_path, sums_path)
+            self.assertEqual(report["status"], "PASS")
+            self.assertEqual(report["bundle_version"], "1.0.0")
+            self.assertEqual(report["phase1_shadow_canary"]["pack_blocks_observed"], 0)
+            self.assertGreaterEqual(report["phase1_shadow_canary"]["must_block_shadow_hits"], 8)
+            self.assertEqual(report["phase1_shadow_canary"]["must_allow_shadow_false_positives"], 0)
+            self.assertTrue(report["phase2_enforce_promotion"]["hot_reload_verified"])
+            self.assertEqual(
+                report["phase2_enforce_promotion"]["must_block_enforced"],
+                report["phase2_enforce_promotion"]["must_block_total"],
+            )
+            self.assertTrue(report["phase2_enforce_promotion"]["audit_chain_valid"])
+
+            # Verify tar-slip path traversal is rejected
+            bad_tar = dist / "evil-traversal.tar.gz"
+            with tarfile.open(bad_tar, "w:gz") as tf:
+                info = tarfile.TarInfo("../evil.json")
+                data = b"{}"
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+            with self.assertRaises(CanaryVerificationError):
+                run_canary_verification(bad_tar)
 
 
 if __name__ == "__main__":

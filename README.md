@@ -79,8 +79,8 @@ sequenceDiagram
 - **50 Deterministic Offline Test Cases (Zero External Dependencies):**
   - **Adversarial Red-Team Suite (37 cases):** Direct/Base64/ChatML prompt injections, Thai PDPA PII & private-key/secret hard-blocks, Thailand CCA B.E. 2560 & Criminal Code Sec. 112 fail-closed checks, MCP RBAC escalation / HITL tampering / indirect injection checks, plus **Frontier CBRN/Biosecurity** & **Offensive Cryptanalysis / PQC Harvest-Now-Decrypt-Later (HNDL)** misuse gates.
   - **RAG, ACL Isolation & Optimizer Suite (13 cases):** Cross-ACL & cross-OU cache isolation, benign EN/TH/BSL-3/NIST FIPS 203 non-regression, RAG groundedness/faithfulness verification, and lossless token optimizer fidelity.
-- **Version-Controlled Frontier Threat Rule Packs (SemVer + SHA-256 + ReDoS CI Gate):**
-  - Rule packs in `config/rule_packs/` (`cbrn_bio_v1.json`, `crypto_pqc_hndl_v1.json`, `manifest.json`) support `enforce` / `shadow` / `disabled` rollout modes, bidirectional chat + MCP screening, Base64 decoding, runtime hot-reload (`/v1/admin/threat-packs`), and CI release bundling (`.github/workflows/policy-pack-release.yml`).
+- **Version-Controlled Frontier Threat Rule Packs (SemVer + SHA-256 + Canary DevSecOps Pipeline):**
+  - Rule packs in `config/rule_packs/` (`cbrn_bio_v1.json`, `crypto_pqc_hndl_v1.json`, `manifest.json`) support `enforce` / `shadow` / `disabled` rollout modes, bidirectional chat + MCP screening, Base64 decoding, runtime hot-reload (`/v1/admin/threat-packs`), and two-stage **Canary (`policy-vX.Y.Z-canary.N` pre-release) → Stable (`policy-vX.Y.Z` GitHub Release)** automation (`.github/workflows/policy-pack-release.yml` + `scripts/canary_rollout_check.py`).
   ```bash
   python3 scripts/validate_rule_packs.py --check
   ```

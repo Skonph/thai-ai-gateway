@@ -470,9 +470,12 @@ curl -s -X PUT http://localhost:8000/v1/admin/threat-packs/crypto_pqc_hndl/mode 
 curl -s -X PUT http://localhost:8000/v1/admin/threat-packs/crypto_pqc_hndl/mode \
   -H "X-Admin-Key: ${ADMIN_KEY}" -H "Content-Type: application/json" -d '{"mode":"enforce"}' | python3 -m json.tool
 
-# 4. SHA-256 verified hot-reload + CI release tarball trigger
+# 4. SHA-256 verified hot-reload + DevSecOps Canary -> Stable Release workflow
 curl -s -X POST -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/threat-packs/reload | python3 -m json.tool
-# git tag policy-v1.0.0 &amp;&amp; git push origin policy-v1.0.0</pre>
+# Step A: Push canary pre-release tag (runs validate + tests + 50-case eval + tarball shadow->enforce canary gate + publishes GitHub Pre-Release):
+# git tag -a policy-v1.0.0-canary.1 -m "Canary policy bundle v1.0.0" &amp;&amp; git push origin policy-v1.0.0-canary.1
+# Step B: Promote verified commit to stable GitHub Release:
+# git tag -a policy-v1.0.0 -m "Production policy bundle v1.0.0" &amp;&amp; git push origin policy-v1.0.0</pre>
         </div>
       </section>
 
