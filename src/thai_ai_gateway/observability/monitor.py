@@ -329,7 +329,10 @@ class ObservabilityMonitor:
 
             with self._lock:
                 cd_key = (rule_name, mid)
-                should_log = (now_mono - self._alarm_audit_cooldown.get(cd_key, 0.0)) >= 30.0
+                should_log = (
+                    cd_key not in self._alarm_audit_cooldown
+                    or (now_mono - self._alarm_audit_cooldown[cd_key]) >= 30.0
+                )
                 if should_log:
                     self._alarm_audit_cooldown[cd_key] = now_mono
                     self._remediations_total += 1
