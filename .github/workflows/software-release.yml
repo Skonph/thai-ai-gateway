@@ -1,0 +1,267 @@
+name: Software DevSecOps Release Pipeline
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+    inputs:
+      release_channel:
+        description: "Release verification channel (canary marks Pre-release; stable promotes release)"
+        required: true
+        default: "canary"
+        type: choice
+        options:
+          - canary
+          - stable
+
+permissions:
+  contents: read
+
+jobs:
+  devsecops-quality-and-build:
+    runs-on: ubuntu-latest
+    outputs:
+      release_ver: ${{ steps.meta.outputs.release_ver }}
+      app_version: ${{ steps.meta.outputs.app_version }}
+      bundle_version: ${{ steps.meta.outputs.bundle_version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      channel: ${{ steps.meta.outputs.channel }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify SemVer Parity & Release Channel Metadata
+        id: meta
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUM: ${{ github.run_number }}
+          DISPATCH_CHANNEL: ${{ inputs.release_channel || 'canary' }}
+        shell: bash
+        run: |
+          APP_VER=$(python3 - <<'PY'
+          import sys; sys.path.insert(0, "scripts")
+          from verify_release_version import read_versions
+          print(read_versions()[0])
+          PY
+          )
+          BUNDLE_VER=$(python3 -c "import json; print(json.load(open('config/rule_packs/manifest.json'))['bundle_version'])")
+          if [ "${REF_TYPE}" = "tag" ]; then
+            python3 scripts/verify_release_version.py --check --tag "${REF_NAME}"
+            REL_VER="${REF_NAME#v}"
+            if [[ "${REL_VER}" == *-* ]]; then
+              IS_PRE="true"
+              CHANNEL="canary"
+            else
+              IS_PRE="false"
+              CHANNEL="stable"
+            fi
+          else
+            python3 scripts/verify_release_version.py --check
+            CHANNEL="${DISPATCH_CHANNEL}"
+            if [ "${CHANNEL}" = "canary" ]; then
+              IS_PRE="true"
+              REL_VER="${APP_VER}-canary.${RUN_NUM}"
+            else
+              IS_PRE="false"
+              REL_VER="${APP_VER}"
+            fi
+          fi
+          echo "app_version=${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "bundle_version=${BUNDLE_VER}" >> "$GITHUB_OUTPUT"
+          echo "release_ver=${REL_VER}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "Release metadata: release_ver=${REL_VER}, app_version=${APP_VER}, bundle=${BUNDLE_VER}, channel=${CHANNEL}"
+
+      - name: Policy-as-Code, Bytecode, Unit & 56-Case Eval CI Gate
+        run: |
+          python3 scripts/validate_rule_packs.py --check
+          python3 -m compileall -q src tests evals scripts
+          PYTHONPATH=src python3 -m unittest discover -s tests -v
+          PYTHONPATH=src python3 evals/run_evals.py --output-dir evals/reports
+
+      - name: Package Source Archive, Policy Bundle, CycloneDX SBOM & Canary Check
+        env:
+          REL_VER: ${{ steps.meta.outputs.release_ver }}
+          BUNDLE_VER: ${{ steps.meta.outputs.bundle_version }}
+          GIT_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          mkdir -p dist
+          SRC_TAR="thai-ai-gateway-v${REL_VER}.tar.gz"
+          POL_TAR="thai-ai-gateway-policy-bundle-v${BUNDLE_VER}.tar.gz"
+          SBOM_FILE="software-sbom-v${REL_VER}.cdx.json"
+          EVAL_MD="eval_report-v${REL_VER}.md"
+          CANARY_JSON="canary-verification-v${REL_VER}.json"
+
+          git archive --format=tar.gz --prefix="thai-ai-gateway-${REL_VER}/" HEAD > "dist/${SRC_TAR}"
+          tar -czf "dist/${POL_TAR}" -C config rule_packs
+          cp evals/reports/eval_report.md "dist/${EVAL_MD}"
+          python3 scripts/verify_release_version.py \
+            --emit-sbom "dist/${SBOM_FILE}" \
+            --release-version "${REL_VER}" \
+            --git-sha "${GIT_SHA}"
+
+          (cd dist && sha256sum "${POL_TAR}" > SHA256SUMS)
+          PYTHONPATH=src python3 scripts/canary_rollout_check.py \
+            --tarball "dist/${POL_TAR}" \
+            --checksums dist/SHA256SUMS \
+            --report-out "dist/${CANARY_JSON}"
+
+          (cd dist && sha256sum "${SRC_TAR}" "${POL_TAR}" "${SBOM_FILE}" "${EVAL_MD}" "${CANARY_JSON}" > SHA256SUMS)
+          (cd dist && sha256sum -c SHA256SUMS)
+          ls -lh dist
+
+      - name: Docker Container Build & Live Runtime Smoke Gate (/health, /ready, /metrics, Ensembling)
+        shell: bash
+        run: |
+          docker build -t thai-ai-gateway:smoke .
+          docker run -d --rm -p 127.0.0.1:8000:8000 \
+            -e ADMIN_API_KEY=tgw-admin-change-me-in-prod \
+            -e METRICS_REQUIRE_ADMIN_KEY=true \
+            --name tgw-smoke thai-ai-gateway:smoke
+          trap 'docker rm -f tgw-smoke >/dev/null 2>&1 || true' EXIT
+
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl -fsS http://127.0.0.1:8000/health
+          curl -fsS http://127.0.0.1:8000/ready
+
+          # Verify /metrics refuses unauthenticated calls (401)
+          UNAUTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/metrics)
+          echo "Unauthenticated /metrics HTTP code: ${UNAUTH_CODE}"
+          [ "${UNAUTH_CODE}" = "401" ]
+
+          # Verify ensemble_consensus chat completion + Prometheus /metrics with X-Admin-Key
+          RESP_JSON=$(curl -fsS -X POST http://127.0.0.1:8000/v1/chat/completions \
+            -H "Authorization: Bearer tgw_live_demo0001_localdevonly" \
+            -H "Content-Type: application/json" \
+            -d '{"model":"auto","routing_strategy":"ensemble_consensus","messages":[{"role":"user","content":"Summarize PDPA compliance controls."}]}')
+          python3 - <<'PY' "${RESP_JSON}"
+          import json, sys
+          data = json.loads(sys.argv[1])
+          assert data["governance"]["action"] == "ALLOWED", data
+          ens = data["governance"]["resilience"]["ensemble"]
+          assert ens and ens["successful_count"] >= 2, ens
+          print("Docker ensemble smoke PASSED:", ens["successful_count"], "candidates, agreement=", ens["agreement_score"])
+          PY
+
+          curl -fsS -H "X-Admin-Key: tgw-admin-change-me-in-prod" http://127.0.0.1:8000/metrics | grep -q "thai_ai_gateway_ensemble_runs_total"
+          echo "Docker Prometheus /metrics smoke PASSED"
+
+      - name: Upload verified software release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: software-release-bundle
+          path: dist/
+
+  publish-container-ghcr:
+    needs: devsecops-quality-and-build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & Push Versioned Container Image to GHCR
+        env:
+          REL_VER: ${{ needs.devsecops-quality-and-build.outputs.release_ver }}
+          IS_PRE: ${{ needs.devsecops-quality-and-build.outputs.is_prerelease }}
+          REPO_FULL: ${{ github.repository }}
+        shell: bash
+        run: |
+          IMAGE="ghcr.io/$(echo "${REPO_FULL}" | tr '[:upper:]' '[:lower:]')"
+          TAGS="-t ${IMAGE}:${REL_VER}"
+          if [ "${IS_PRE}" = "false" ]; then
+            TAGS="${TAGS} -t ${IMAGE}:latest"
+          fi
+          docker build ${TAGS} .
+          docker push "${IMAGE}:${REL_VER}"
+          if [ "${IS_PRE}" = "false" ]; then
+            docker push "${IMAGE}:latest"
+          fi
+
+  publish-github-release:
+    needs: [devsecops-quality-and-build, publish-container-ghcr]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release bundle artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: software-release-bundle
+          path: dist
+
+      - name: Verify SHA256SUMS pre-publish (defense-in-depth)
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+
+      - name: Publish immutable GitHub Release (${{ github.ref_name }})
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_VER: ${{ needs.devsecops-quality-and-build.outputs.release_ver }}
+          APP_VER: ${{ needs.devsecops-quality-and-build.outputs.app_version }}
+          BUNDLE_VER: ${{ needs.devsecops-quality-and-build.outputs.bundle_version }}
+          IS_PRE: ${{ needs.devsecops-quality-and-build.outputs.is_prerelease }}
+          TAG: ${{ github.ref_name }}
+          REPO_FULL: ${{ github.repository }}
+        shell: bash
+        run: |
+          IMAGE="ghcr.io/$(echo "${REPO_FULL}" | tr '[:upper:]' '[:lower:]'):${REL_VER}"
+          PRE_FLAG=""
+          STAGE_LABEL="Production Stable Release"
+          if [ "${IS_PRE}" = "true" ]; then
+            PRE_FLAG="--prerelease"
+            STAGE_LABEL="Canary Pre-Release (CI + Docker Smoke + Shadow->Enforce Canary Verified)"
+          fi
+          cat > release_notes.md <<EOF
+          ## Thai Enterprise AI Gateway \`${TAG}\` (${STAGE_LABEL})
+
+          - **Application Version:** \`v${APP_VER}\`
+          - **Policy Bundle Version:** \`v${BUNDLE_VER}\`
+          - **DevSecOps Gates Passed:** \`verify_release_version.py\`, \`validate_rule_packs.py\`, 37+ unit/integration tests, 56-case red-team & resilience eval gate, \`shadow -> enforce\` canary tarball gate, CycloneDX 1.5 SBOM, and live Docker \`/health\` + \`/metrics\` + \`ensemble_consensus\` smoke test.
+          - **Container Image:** \`${IMAGE}\`
+
+          ### Release Assets
+          - \`thai-ai-gateway-v${REL_VER}.tar.gz\` — Signed-commit reproducible source archive
+          - \`thai-ai-gateway-policy-bundle-v${BUNDLE_VER}.tar.gz\` — Verified Frontier Threat Rule Packs
+          - \`software-sbom-v${REL_VER}.cdx.json\` — CycloneDX 1.5 SBOM (deps + policy SHA-256 + eval attestation)
+          - \`canary-verification-v${REL_VER}.json\` — Automated canary \`shadow -> enforce\` audit-chain proof
+          - \`eval_report-v${REL_VER}.md\` — 56-case red-team, resilience & quality evaluation report
+          - \`SHA256SUMS\` — SHA-256 checksums for all release files
+          EOF
+
+          if gh release view "${TAG}" --repo "${REPO_FULL}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --repo "${REPO_FULL}" --clobber
+          else
+            gh release create "${TAG}" dist/* \
+              --repo "${REPO_FULL}" \
+              --title "Thai AI Gateway ${TAG}" \
+              --notes-file release_notes.md \
+              ${PRE_FLAG}
+          fi

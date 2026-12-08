@@ -338,4 +338,50 @@ def create_admin_router(pipeline: GatewayPipeline) -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc))
         return {**loaded, "reloaded": True, "policy": policy}
 
+    # --- Resilience, Ensembling & Observability Monitoring / Alarms ---
+    @router.get("/observability/summary")
+    def get_observability_summary() -> Dict[str, Any]:
+        return pipeline.monitor.get_summary()
+
+    @router.get("/observability/alarms")
+    def list_observability_alarms(status: Optional[str] = None, limit: int = 100) -> Dict[str, Any]:
+        return {"alarms": pipeline.store.list_alarms(status=status, limit=limit)}
+
+    @router.post("/observability/alarms/{alarm_id}/ack")
+    def acknowledge_observability_alarm(alarm_id: str, acknowledged_by: str = "admin-console") -> Dict[str, Any]:
+        updated = pipeline.store.acknowledge_alarm(alarm_id, acknowledged_by=acknowledged_by)
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"Unknown alarm_id '{alarm_id}'")
+        return updated
+
+    @router.get("/resilience/circuits")
+    def list_circuit_breakers() -> Dict[str, Any]:
+        return {
+            "circuits": pipeline.circuit_breakers.snapshot(),
+            "health_adjustments": pipeline.health_adjuster.snapshot(),
+        }
+
+    @router.post("/resilience/circuits/{model_id:path}/reset")
+    def reset_circuit_breaker(model_id: str) -> Dict[str, Any]:
+        reset_info = pipeline.circuit_breakers.reset(model_id)
+        pipeline.health_adjuster.clear(model_id)
+        resolved = pipeline.store.resolve_alarms_for_model(model_id)
+        return {**reset_info, "resolved_alarms": resolved}
+
+    @router.get("/policy/resilience")
+    def get_resilience_policy() -> Dict[str, Any]:
+        return pipeline.store.get_policy("resilience_policy")
+
+    @router.put("/policy/resilience")
+    def update_resilience_policy(body: Dict[str, Any]) -> Dict[str, Any]:
+        return pipeline.store.set_policy("resilience_policy", body)
+
+    @router.get("/policy/observability")
+    def get_observability_policy() -> Dict[str, Any]:
+        return pipeline.store.get_policy("observability_policy")
+
+    @router.put("/policy/observability")
+    def update_observability_policy(body: Dict[str, Any]) -> Dict[str, Any]:
+        return pipeline.store.set_policy("observability_policy", body)
+
     return router

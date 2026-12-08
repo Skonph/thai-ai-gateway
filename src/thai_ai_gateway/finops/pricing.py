@@ -1,6 +1,6 @@
 """Model pricing catalog, USD/THB FinOps cost calculator & reliability/cost-aware auto-selector."""
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..config import get_pricing_catalog
 
@@ -45,15 +45,24 @@ class PricingCatalog:
         provider_filter: Optional[str] = None,
         est_input_tokens: int = 500,
         est_output_tokens: int = 250,
+        reliability_adjustments: Optional[Dict[str, float]] = None,
+        excluded_models: Optional[Set[str]] = None,
     ) -> Dict[str, Any]:
         """
         Select the lowest-cost model that satisfies task complexity, reliability floor,
-        OU model allow-list, and Thailand residency requirements.
+        dynamic health/alarm adjustments, circuit-breaker exclusions, OU model allow-list,
+        and Thailand residency requirements.
         """
         req_rank = _CAPABILITY_RANK.get(task_complexity, 2)
         allow_set = set(allowed_models) if allowed_models and "*" not in allowed_models else None
+        penalties = reliability_adjustments or {}
+        excluded = excluded_models or set()
 
-        def _filter_candidates(enforce_capability: bool, reliability_floor: float) -> List[Tuple[float, float, str, Dict[str, Any]]]:
+        def _filter_candidates(
+            enforce_capability: bool,
+            reliability_floor: float,
+            respect_exclusions: bool = True,
+        ) -> List[Tuple[float, float, str, Dict[str, Any]]]:
             candidates: List[Tuple[float, float, str, Dict[str, Any]]] = []
             for model_id, meta in self.models.items():
                 if requires_thailand_residency and meta.get("tier") != "tier1":
@@ -62,25 +71,30 @@ class PricingCatalog:
                     continue
                 if allow_set is not None and model_id not in allow_set:
                     continue
+                if respect_exclusions and model_id in excluded:
+                    continue
                 cap_rank = _CAPABILITY_RANK.get(str(meta.get("capability_tier", "standard")), 2)
                 if enforce_capability and cap_rank < req_rank:
                     continue
-                rel = float(meta.get("reliability_score", 0.85))
+                base_rel = float(meta.get("reliability_score", 0.85))
+                rel = max(0.0, min(1.0, base_rel - float(penalties.get(model_id, 0.0))))
                 if rel < reliability_floor:
                     continue
                 in_rate = float(meta.get("input_per_1m_usd", 0.15))
                 out_rate = float(meta.get("output_per_1m_usd", 0.60))
                 est_cost = (est_input_tokens * in_rate + est_output_tokens * out_rate) / 1_000_000.0
-                # Sort ascending by estimated blended cost, tie-break by highest reliability
+                # Sort ascending by estimated blended cost, tie-break by highest adjusted reliability
                 candidates.append((est_cost, -rel, model_id, meta))
             candidates.sort(key=lambda item: (item[0], item[1], item[2]))
             return candidates
 
-        ranked = _filter_candidates(enforce_capability=True, reliability_floor=min_reliability)
+        ranked = _filter_candidates(enforce_capability=True, reliability_floor=min_reliability, respect_exclusions=True)
         if not ranked:
-            ranked = _filter_candidates(enforce_capability=True, reliability_floor=0.0)
+            ranked = _filter_candidates(enforce_capability=True, reliability_floor=0.0, respect_exclusions=True)
         if not ranked:
-            ranked = _filter_candidates(enforce_capability=False, reliability_floor=0.0)
+            ranked = _filter_candidates(enforce_capability=False, reliability_floor=0.0, respect_exclusions=True)
+        if not ranked and excluded:
+            ranked = _filter_candidates(enforce_capability=False, reliability_floor=0.0, respect_exclusions=False)
         if not ranked:
             fallback_id = "apac.amazon.nova-lite-v1:0" if requires_thailand_residency else "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
             return {

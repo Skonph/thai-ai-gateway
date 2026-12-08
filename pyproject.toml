@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "thai-ai-gateway"
-version = "1.0.0"
+version = "1.1.0"
 description = "Commercial-grade Enterprise AI Security, Thailand Legal Compliance (PDPA, CCA B.E. 2560, Criminal Code Sec. 112), FinOps Virtual Key Broker, and Quality-Preserving Token Optimizer Gateway"
 readme = "README.md"
 license = { text = "Apache-2.0" }

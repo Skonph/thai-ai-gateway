@@ -14,7 +14,7 @@
         <h1 class="text-lg font-bold">Thai Enterprise AI Security, Compliance &amp; FinOps Gateway</h1>
         <span class="text-xs px-2.5 py-0.5 rounded-full bg-emerald-900/70 text-emerald-300 border border-emerald-600/60 font-semibold">PDPA • CCA B.E. 2560 • Sec. 112 • FinOps</span>
       </div>
-      <p class="text-xs text-slate-300 mt-0.5">Customizable PII Partial/Full Masking • Thai Law Guardrails • OU/User Virtual Key Quotas • 5-Stage Token Optimizer</p>
+      <p class="text-xs text-slate-300 mt-0.5">Customizable PII Partial/Full Masking • Thai Law &amp; Frontier Threat Packs • Multi-Model Ensembling • Graceful Degradation &amp; Self-Healing Observability</p>
     </div>
     <div class="flex items-center gap-2 text-xs">
       <input id="adminKey" type="password" value="tgw-admin-change-me-in-prod" placeholder="X-Admin-Key" class="bg-slate-800 border border-slate-600 rounded px-2.5 py-1.5 text-white w-48" />
@@ -30,6 +30,7 @@
     <button onclick="showTab('finops')" id="tab-btn-finops" class="tab-btn py-3 px-4 border-b-2 border-transparent text-slate-600 hover:text-slate-900">4. Keys, Quotas &amp; FinOps</button>
     <button onclick="showTab('optimizer')" id="tab-btn-optimizer" class="tab-btn py-3 px-4 border-b-2 border-transparent text-slate-600 hover:text-slate-900">5. Token Optimizer</button>
     <button onclick="showTab('mcpevals')" id="tab-btn-mcpevals" class="tab-btn py-3 px-4 border-b-2 border-transparent text-slate-600 hover:text-slate-900">6. MCP Guard &amp; Evals</button>
+    <button onclick="showTab('monitoring')" id="tab-btn-monitoring" class="tab-btn py-3 px-4 border-b-2 border-transparent text-slate-600 hover:text-slate-900">7. Resilience &amp; Monitoring</button>
   </nav>
 
   <main class="max-w-7xl mx-auto p-5">
@@ -55,6 +56,12 @@
             <option value="@cf/meta/llama-3.1-8b-instruct-fp8-fast">@cf/meta/llama-3.1-8b-instruct-fp8-fast</option>
             <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">@cf/meta/llama-3.3-70b-instruct-fp8-fast</option>
             <option value="@cf/meta/llama-3.1-8b-instruct">@cf/meta/llama-3.1-8b-instruct</option>
+          </select>
+          <select id="routingStrategySelect" class="border border-slate-300 rounded-lg px-2 py-2 text-xs bg-slate-50">
+            <option value="single">strategy: single + fallback</option>
+            <option value="ensemble_consensus">strategy: ensemble_consensus</option>
+            <option value="ensemble_synthesize">strategy: ensemble_synthesize</option>
+            <option value="ensemble_best_of">strategy: ensemble_best_of</option>
           </select>
           <button onclick="sendChat()" class="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-4 py-2 rounded-lg text-sm">Send</button>
         </div>
@@ -204,6 +211,62 @@
         <textarea id="mcpPolicyJson" class="w-full h-56 border rounded p-3 font-mono text-xs bg-slate-50"></textarea>
       </div>
     </section>
+
+    <!-- TAB 7: RESILIENCE, ENSEMBLING & MONITORING -->
+    <section id="tab-monitoring" class="tab-panel hidden space-y-4">
+      <div class="grid grid-cols-2 md:grid-cols-6 gap-3 text-xs">
+        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm"><div class="text-slate-500">Total Requests</div><div id="obsReqTotal" class="text-lg font-bold text-slate-900">0</div></div>
+        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm"><div class="text-slate-500">Ensemble Runs</div><div id="obsEnsembleTotal" class="text-lg font-bold text-indigo-700">0</div></div>
+        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm"><div class="text-slate-500">Avg Agreement</div><div id="obsAgreement" class="text-lg font-bold text-emerald-700">1.00</div></div>
+        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm"><div class="text-slate-500">Fallback / Degraded</div><div id="obsFallbackDegraded" class="text-lg font-bold text-amber-700">0 / 0</div></div>
+        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm"><div class="text-slate-500">Active Alarms</div><div id="obsActiveAlarms" class="text-lg font-bold text-rose-700">0</div></div>
+        <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm"><div class="text-slate-500">Auto-Remediations</div><div id="obsRemediations" class="text-lg font-bold text-purple-700">0</div></div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-6 bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-2">
+          <div class="flex justify-between items-center">
+            <h2 class="text-sm font-bold">Model Health, Latency (p95), Quality &amp; Circuit Breakers</h2>
+            <button onclick="loadObservability()" class="text-xs px-2.5 py-1 rounded border bg-slate-50">Refresh</button>
+          </div>
+          <div id="obsModelsTable" class="text-xs space-y-1.5 max-h-64 overflow-y-auto"></div>
+        </div>
+
+        <div class="lg:col-span-6 bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-2">
+          <div class="flex justify-between items-center">
+            <h2 class="text-sm font-bold">Degradation Alarms &amp; Automated Remediation Log</h2>
+            <button onclick="loadObservability()" class="text-xs px-2.5 py-1 rounded border bg-slate-50">Refresh Alarms</button>
+          </div>
+          <div id="obsAlarmsList" class="text-xs space-y-1.5 max-h-64 overflow-y-auto"></div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-6 bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-2">
+          <div class="flex justify-between items-center">
+            <h2 class="text-sm font-bold">Resilience &amp; Ensembling Policy (<code>resilience_policy</code>)</h2>
+            <button onclick="saveResiliencePolicy()" class="bg-slate-800 text-white text-xs px-3 py-1.5 rounded">Save Resilience</button>
+          </div>
+          <textarea id="resiliencePolicyJson" class="w-full h-44 border rounded p-2.5 font-mono text-xs bg-slate-50"></textarea>
+        </div>
+
+        <div class="lg:col-span-6 bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-2">
+          <div class="flex justify-between items-center">
+            <h2 class="text-sm font-bold">Observability &amp; Auto-Remediation Policy (<code>observability_policy</code>)</h2>
+            <button onclick="saveObservabilityPolicy()" class="bg-slate-800 text-white text-xs px-3 py-1.5 rounded">Save Observability</button>
+          </div>
+          <textarea id="observabilityPolicyJson" class="w-full h-44 border rounded p-2.5 font-mono text-xs bg-slate-50"></textarea>
+        </div>
+      </div>
+
+      <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-2">
+        <div class="flex justify-between items-center">
+          <h2 class="text-sm font-bold">Prometheus Metrics Exposition (<code>GET /metrics</code>)</h2>
+          <button onclick="loadPrometheusMetrics()" class="text-xs px-2.5 py-1 rounded border bg-slate-50">Refresh /metrics</button>
+        </div>
+        <pre id="promMetricsBox" class="bg-slate-900 text-emerald-300 rounded p-3 text-xs max-h-52 overflow-auto whitespace-pre"></pre>
+      </div>
+    </section>
   </main>
 
   <script>
@@ -222,10 +285,11 @@
     async function sendChat() {
       const msg = document.getElementById("promptInput").value;
       const model = document.getElementById("modelSelect").value;
+      const routing_strategy = document.getElementById("routingStrategySelect").value;
       const res = await fetch("/v1/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": "Bearer " + document.getElementById("virtualKey").value },
-        body: JSON.stringify({ model, messages: [{ role: "user", content: msg }] }),
+        body: JSON.stringify({ model, routing_strategy, messages: [{ role: "user", content: msg }] }),
       });
       const data = await res.json();
       document.getElementById("chatResponse").textContent = JSON.stringify(data, null, 2);
@@ -429,7 +493,62 @@
       loadThreatPacks();
     }
 
-    function refreshAll() { loadPii(); loadCompliance(); loadFinops(); loadOptimizer(); loadMcpGovernance(); loadThreatPacks(); }
+    async function loadObservability() {
+      const [sum, resPol, obsPol] = await Promise.all([
+        fetch("/v1/admin/observability/summary", { headers: headersAdmin() }).then(r => r.json()),
+        fetch("/v1/admin/policy/resilience", { headers: headersAdmin() }).then(r => r.json()),
+        fetch("/v1/admin/policy/observability", { headers: headersAdmin() }).then(r => r.json()),
+      ]);
+      const t = sum.totals || {};
+      const w = sum.window || {};
+      document.getElementById("obsReqTotal").textContent = t.requests_total ?? 0;
+      document.getElementById("obsEnsembleTotal").textContent = t.ensemble_runs_total ?? 0;
+      document.getElementById("obsAgreement").textContent = (w.ensemble_agreement_avg ?? 1.0).toFixed(2);
+      document.getElementById("obsFallbackDegraded").textContent = `${t.fallback_total ?? 0} / ${t.degraded_total ?? 0}`;
+      document.getElementById("obsActiveAlarms").textContent = t.active_alarms_count ?? 0;
+      document.getElementById("obsRemediations").textContent = t.remediations_total ?? 0;
+      document.getElementById("resiliencePolicyJson").value = JSON.stringify(resPol, null, 2);
+      document.getElementById("observabilityPolicyJson").value = JSON.stringify(obsPol, null, 2);
+
+      document.getElementById("obsModelsTable").innerHTML = (sum.models || []).map(m => `
+        <div class="flex justify-between items-center border p-2 rounded ${m.circuit_state === 'open' ? 'bg-rose-50 border-rose-200' : 'bg-slate-50'}">
+          <span><b>${m.model}</b> (${m.tier})<br/><span class="text-slate-500 font-mono">samples:${m.window_samples} err:${(m.error_rate*100).toFixed(1)}% p95:${m.latency_p95_ms}ms qual:${m.quality_avg} cb:${m.circuit_state} pen:-${m.reliability_penalty}</span></span>
+          ${(m.circuit_state !== 'closed' || m.reliability_penalty > 0) ? `<button onclick="resetCircuit('${encodeURIComponent(m.model)}')" class="bg-emerald-600 text-white px-2 py-1 rounded">Reset</button>` : `<span class="text-emerald-700 font-semibold">healthy</span>`}
+        </div>`).join("") || "<div class='text-slate-400'>No model attempts recorded yet.</div>";
+
+      document.getElementById("obsAlarmsList").innerHTML = (sum.recent_alarms || []).map(a => `
+        <div class="flex justify-between items-center border p-2 rounded ${a.status === 'active' ? 'bg-rose-50 border-rose-200' : 'bg-slate-50'}">
+          <span><b>${a.rule_name}</b> [${a.severity}] on <code>${a.target_model}</code><br/><span class="text-slate-500">val=${a.metric_value} thr=${a.threshold} | action=<b>${a.remediation_action}</b> [${a.status}]</span></span>
+          ${a.status === 'active' ? `<button onclick="ackAlarm('${a.alarm_id}')" class="bg-slate-800 text-white px-2 py-1 rounded">Ack</button>` : `<span class="font-semibold text-slate-600">${a.status}</span>`}
+        </div>`).join("") || "<div class='text-slate-400'>No degradation alarms triggered.</div>";
+      loadPrometheusMetrics();
+    }
+    async function resetCircuit(encModelId) {
+      await fetch("/v1/admin/resilience/circuits/" + encModelId + "/reset", { method: "POST", headers: headersAdmin() });
+      loadObservability();
+    }
+    async function ackAlarm(alarmId) {
+      await fetch("/v1/admin/observability/alarms/" + encodeURIComponent(alarmId) + "/ack", { method: "POST", headers: headersAdmin() });
+      loadObservability();
+    }
+    async function saveResiliencePolicy() {
+      const cfg = JSON.parse(document.getElementById("resiliencePolicyJson").value);
+      await fetch("/v1/admin/policy/resilience", { method: "PUT", headers: headersAdmin(), body: JSON.stringify(cfg) });
+      alert("Resilience Policy Saved");
+      loadObservability();
+    }
+    async function saveObservabilityPolicy() {
+      const cfg = JSON.parse(document.getElementById("observabilityPolicyJson").value);
+      await fetch("/v1/admin/policy/observability", { method: "PUT", headers: headersAdmin(), body: JSON.stringify(cfg) });
+      alert("Observability Policy Saved");
+      loadObservability();
+    }
+    async function loadPrometheusMetrics() {
+      const res = await fetch("/metrics", { headers: headersAdmin() });
+      document.getElementById("promMetricsBox").textContent = await res.text();
+    }
+
+    function refreshAll() { loadPii(); loadCompliance(); loadFinops(); loadOptimizer(); loadMcpGovernance(); loadThreatPacks(); loadObservability(); }
     refreshAll();
   </script>
 </body>

@@ -194,6 +194,21 @@ class SqliteGatewayStore:
                 consumed_at TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_mcp_approvals_status ON mcp_approvals(status, created_at);
+
+            CREATE TABLE IF NOT EXISTS observability_alarms (
+                alarm_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                rule_name TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                target_model TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                metric_value REAL NOT NULL,
+                threshold REAL NOT NULL,
+                remediation_action TEXT NOT NULL,
+                detail_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS idx_obs_alarms_status ON observability_alarms(status, created_at);
             """
         )
         # Forward-migrate existing DBs that predate traffic_logs.metadata_json or mcp_approvals.consumed_at
@@ -208,7 +223,15 @@ class SqliteGatewayStore:
     def _seed_defaults(self) -> None:
         default_policy = get_default_policy()
         now = _utc_now_iso()
-        for key in ("pii_policy", "compliance_policy", "optimizer_policy", "mcp_policy", "threat_packs_policy"):
+        for key in (
+            "pii_policy",
+            "compliance_policy",
+            "optimizer_policy",
+            "mcp_policy",
+            "threat_packs_policy",
+            "resilience_policy",
+            "observability_policy",
+        ):
             existing = self._conn.execute(
                 "SELECT 1 FROM policy_config WHERE policy_key = ?", (key,)
             ).fetchone()
@@ -868,3 +891,146 @@ class SqliteGatewayStore:
                 return None
             self._conn.commit()
         return self.get_mcp_approval(approval_id)
+
+    # ------------------------------------------------------------------
+    # Observability Alarms & Remediation State
+    # ------------------------------------------------------------------
+    def record_alarm(
+        self,
+        rule_name: str,
+        severity: str,
+        target_model: str,
+        metric_value: float,
+        threshold: float,
+        remediation_action: str,
+        detail: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        with self._lock:
+            existing = self._conn.execute(
+                """
+                SELECT alarm_id FROM observability_alarms
+                WHERE rule_name = ? AND target_model = ? AND status = 'active'
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (rule_name, target_model),
+            ).fetchone()
+            if existing:
+                alarm_id = existing["alarm_id"]
+                self._conn.execute(
+                    """
+                    UPDATE observability_alarms
+                    SET updated_at = ?, severity = ?, metric_value = ?, threshold = ?,
+                        remediation_action = ?, detail_json = ?
+                    WHERE alarm_id = ?
+                    """,
+                    (
+                        now,
+                        severity,
+                        float(metric_value),
+                        float(threshold),
+                        remediation_action,
+                        json.dumps(detail or {}, ensure_ascii=False),
+                        alarm_id,
+                    ),
+                )
+            else:
+                alarm_id = f"alm-{uuid.uuid4().hex[:12]}"
+                self._conn.execute(
+                    """
+                    INSERT INTO observability_alarms (
+                        alarm_id, created_at, updated_at, rule_name, severity, target_model,
+                        status, metric_value, threshold, remediation_action, detail_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
+                    """,
+                    (
+                        alarm_id,
+                        now,
+                        now,
+                        rule_name,
+                        severity,
+                        target_model,
+                        float(metric_value),
+                        float(threshold),
+                        remediation_action,
+                        json.dumps(detail or {}, ensure_ascii=False),
+                    ),
+                )
+            self._conn.commit()
+        return self._get_alarm(alarm_id)  # type: ignore
+
+    def _get_alarm(self, alarm_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM observability_alarms WHERE alarm_id = ?", (alarm_id,)
+            ).fetchone()
+            return self._deserialize_alarm(row) if row else None
+
+    @staticmethod
+    def _deserialize_alarm(row: Any) -> Dict[str, Any]:
+        d = dict(row)
+        try:
+            d["detail"] = json.loads(d.pop("detail_json", "{}") or "{}")
+        except Exception:
+            d["detail"] = {}
+        return d
+
+    def list_alarms(self, status: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._lock:
+            if status:
+                rows = self._conn.execute(
+                    "SELECT * FROM observability_alarms WHERE status = ? ORDER BY updated_at DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM observability_alarms ORDER BY updated_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [self._deserialize_alarm(r) for r in rows]
+
+    def acknowledge_alarm(self, alarm_id: str, acknowledged_by: str = "admin") -> Optional[Dict[str, Any]]:
+        now = _utc_now_iso()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT detail_json FROM observability_alarms WHERE alarm_id = ?", (alarm_id,)
+            ).fetchone()
+            if not existing:
+                return None
+            detail = json.loads(existing["detail_json"] or "{}")
+            detail["acknowledged_by"] = acknowledged_by
+            detail["acknowledged_at"] = now
+            self._conn.execute(
+                """
+                UPDATE observability_alarms
+                SET status = 'acknowledged', updated_at = ?, detail_json = ?
+                WHERE alarm_id = ?
+                """,
+                (now, json.dumps(detail, ensure_ascii=False), alarm_id),
+            )
+            self._conn.commit()
+        return self._get_alarm(alarm_id)
+
+    def resolve_alarms_for_model(self, target_model: str, rule_name: Optional[str] = None) -> int:
+        now = _utc_now_iso()
+        with self._lock:
+            if rule_name:
+                cur = self._conn.execute(
+                    """
+                    UPDATE observability_alarms
+                    SET status = 'resolved', updated_at = ?
+                    WHERE target_model = ? AND rule_name = ? AND status = 'active'
+                    """,
+                    (now, target_model, rule_name),
+                )
+            else:
+                cur = self._conn.execute(
+                    """
+                    UPDATE observability_alarms
+                    SET status = 'resolved', updated_at = ?
+                    WHERE target_model = ? AND status = 'active'
+                    """,
+                    (now, target_model),
+                )
+            self._conn.commit()
+            return int(cur.rowcount)

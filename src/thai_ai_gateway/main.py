@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 
+from . import __version__
 from .api import create_admin_router, create_gateway_router
 from .pipeline import GatewayPipeline
 
@@ -18,8 +19,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Thai Enterprise AI Security, Compliance & FinOps Gateway",
-        version="1.0.0",
-        description="Customizable PII/PDPA Gateway, Thailand CCA B.E. 2560 & Criminal Code Sec. 112 Guardrails, Virtual Key FinOps Broker, and 5-Stage Token Optimizer.",
+        version=__version__,
+        description="Customizable PII/PDPA Gateway, Thailand CCA B.E. 2560 & Criminal Code Sec. 112 Guardrails, Frontier Threat Packs, Resilient Ensembling & Observability.",
     )
     app.state.pipeline = pipeline
 

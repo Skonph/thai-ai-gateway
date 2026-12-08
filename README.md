@@ -75,15 +75,20 @@ sequenceDiagram
     end
 ```
 
-### 6. Automated LLM Evaluation, Red-Teaming & Frontier Policy-as-Code (`evals/` + `config/rule_packs/`)
-- **50 Deterministic Offline Test Cases (Zero External Dependencies):**
+### 6. Automated LLM Evaluation, Red-Teaming, Resilience & Frontier Policy-as-Code (`evals/` + `config/rule_packs/`)
+- **56 Deterministic Offline Test Cases (Zero External Dependencies):**
   - **Adversarial Red-Team Suite (37 cases):** Direct/Base64/ChatML prompt injections, Thai PDPA PII & private-key/secret hard-blocks, Thailand CCA B.E. 2560 & Criminal Code Sec. 112 fail-closed checks, MCP RBAC escalation / HITL tampering / indirect injection checks, plus **Frontier CBRN/Biosecurity** & **Offensive Cryptanalysis / PQC Harvest-Now-Decrypt-Later (HNDL)** misuse gates.
-  - **RAG, ACL Isolation & Optimizer Suite (13 cases):** Cross-ACL & cross-OU cache isolation, benign EN/TH/BSL-3/NIST FIPS 203 non-regression, RAG groundedness/faithfulness verification, and lossless token optimizer fidelity.
+  - **RAG, ACL Isolation, Optimizer, Resilience & Observability Suite (19 cases):** Cross-ACL & cross-OU cache isolation, benign EN/TH/BSL-3/NIST FIPS 203 non-regression, RAG groundedness verification, lossless token optimizer fidelity, residency-safe Tier-1 failover + extractive RAG degradation, multi-model ensembling (`consensus`/`synthesize`), and closed-loop alarm auto-remediation.
+- **Resilient Ensembling, Graceful Degradation & Closed-Loop Monitoring:**
+  - Supports policy-gated parallel multi-model ensembling (`ensemble_consensus`, `ensemble_synthesize`, `ensemble_best_of` with budget guard), ordered residency-safe fallback chains + per-model circuit breakers, deterministic extractive RAG degradation, Prometheus `GET /metrics`, and threshold alarms (`HIGH_MODEL_ERROR_RATE`, `HIGH_MODEL_LATENCY_P95`, `FINOPS_COST_VELOCITY_SPIKE`) driving automated circuit tripping, dynamic model demotion, and SHA-256 audited remediation.
 - **Version-Controlled Frontier Threat Rule Packs (SemVer + SHA-256 + Canary DevSecOps Pipeline):**
   - Rule packs in `config/rule_packs/` (`cbrn_bio_v1.json`, `crypto_pqc_hndl_v1.json`, `manifest.json`) support `enforce` / `shadow` / `disabled` rollout modes, bidirectional chat + MCP screening, Base64 decoding, runtime hot-reload (`/v1/admin/threat-packs`), and two-stage **Canary (`policy-vX.Y.Z-canary.N` pre-release) → Stable (`policy-vX.Y.Z` GitHub Release)** automation (`.github/workflows/policy-pack-release.yml` + `scripts/canary_rollout_check.py`).
   ```bash
   python3 scripts/validate_rule_packs.py --check
   ```
+- **Dual-Track DevSecOps Release Automation:**
+  - **Policy Track (`policy-v*`):** [`.github/workflows/policy-pack-release.yml`](.github/workflows/policy-pack-release.yml) verifies SemVer/SHA-256/ReDoS, runs `canary_rollout_check.py` (`shadow -> enforce`), and publishes zero-downtime hot-reload policy bundle releases.
+  - **Software Release Track (`vX.Y.Z`):** [`.github/workflows/software-release.yml`](.github/workflows/software-release.yml) verifies `pyproject.toml == __version__` parity (`scripts/verify_release_version.py`), emits a CycloneDX 1.5 SBOM, runs a live Docker container smoke gate (`/health`, `/ready`, authenticated `GET /metrics`, `ensemble_consensus`), pushes GHCR images, and publishes Canary Pre-releases (`vX.Y.Z-canary.N`) or Production Releases (`vX.Y.Z`).
 - **CI/CD Quality Gate & Admin Trigger:**
   ```bash
   PYTHONPATH=src python3 evals/run_evals.py --output-dir evals/reports
@@ -123,8 +128,8 @@ docker compose up --build
 
 ## Documentation & Verification Pack
 - **Global AI Governance Traceability Matrix:** [`docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md`](docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md) (OWASP LLM 2025, NIST AI RMF, ISO/IEC 42001, EU AI Act, and Thailand PDPA/CCA mapping + MCP architecture diagram)
-- **Interactive Admin Operational & Compliance Guide:** [`docs/Thai-AI-Gateway-Admin-Guide.html`](docs/Thai-AI-Gateway-Admin-Guide.html) (copy-paste CLI runbooks, Frontier Threat Packs & Policy-as-Code evolution, MCP HITL & 50-case Eval operations, checklist progress, Print/PDF export)
-- **UAT & Compliance Test Workbook (.xlsx):** [`docs/Thai-AI-Gateway-Test-Procedure.xlsx`](docs/Thai-AI-Gateway-Test-Procedure.xlsx) (28-case UAT scorecard covering core PDPA/CCA/FinOps/Optimizer, MCP HITL, 50-case Eval Gate, and Frontier CBRN & PQC HNDL threat packs)
+- **Interactive Admin Operational & Compliance Guide:** [`docs/Thai-AI-Gateway-Admin-Guide.html`](docs/Thai-AI-Gateway-Admin-Guide.html) (copy-paste CLI runbooks, Frontier Threat Packs & Policy-as-Code evolution, Resilience/Ensembling & `/metrics` Observability, MCP HITL & 56-case Eval operations, checklist progress, Print/PDF export)
+- **UAT & Compliance Test Workbook (.xlsx):** [`docs/Thai-AI-Gateway-Test-Procedure.xlsx`](docs/Thai-AI-Gateway-Test-Procedure.xlsx) (32-case UAT scorecard covering core PDPA/CCA/FinOps/Optimizer, MCP HITL, 56-case Eval Gate, Frontier CBRN/PQC HNDL threat packs, Multi-Model Ensembling, Graceful Degradation & Closed-Loop Alarms)
 
 ### Horizontal Scaling Reference
 - Kubernetes Deployment + HPA (`2–12` replicas): [`deploy/kubernetes/deployment.yaml`](deploy/kubernetes/deployment.yaml)

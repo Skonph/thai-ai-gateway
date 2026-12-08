@@ -1,8 +1,10 @@
 """OpenAI-compatible Inference & Health Endpoints."""
 
+import os
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from ..pipeline import GatewayPipeline, GatewayPipelineError
@@ -30,6 +32,7 @@ class ChatCompletionsRequest(BaseModel):
     temperature: float = 0.2
     max_tokens: int = 700
     cache_control: Optional[str] = None
+    routing_strategy: Optional[str] = None
 
 
 class McpAuthorizeRequest(BaseModel):
@@ -56,6 +59,18 @@ def create_gateway_router(pipeline: GatewayPipeline) -> APIRouter:
         # Verify SQLite connectivity cleanly
         ous = pipeline.store.list_ous()
         return {"status": "ready", "ous_configured": len(ous)}
+
+    @router.get("/metrics", response_class=PlainTextResponse)
+    def prometheus_metrics(x_admin_key: str = Header(default="")) -> PlainTextResponse:
+        require_auth = os.getenv("METRICS_REQUIRE_ADMIN_KEY", "true").strip().lower() in ("1", "true", "yes")
+        if require_auth:
+            expected = os.getenv("ADMIN_API_KEY", "tgw-admin-change-me-in-prod")
+            if not x_admin_key or x_admin_key != expected:
+                raise HTTPException(status_code=401, detail="Invalid or missing X-Admin-Key for /metrics")
+        return PlainTextResponse(
+            content=pipeline.monitor.render_prometheus_metrics(),
+            media_type="text/plain; version=0.0.4",
+        )
 
     @router.get("/v1/models")
     def list_models() -> Dict[str, Any]:
@@ -87,6 +102,7 @@ def create_gateway_router(pipeline: GatewayPipeline) -> APIRouter:
                 temperature=req.temperature,
                 max_tokens=req.max_tokens,
                 cache_control=req.cache_control,
+                routing_strategy=req.routing_strategy,
                 source_ip=client_ip,
                 endpoint="/v1/chat/completions",
             )

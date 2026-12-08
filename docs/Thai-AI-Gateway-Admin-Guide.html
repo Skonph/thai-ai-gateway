@@ -153,7 +153,7 @@
   <header class="topbar">
     <div>
       <h1>Thai Enterprise AI Security, Compliance &amp; FinOps Gateway — Admin Operational Guide</h1>
-      <p>Operator Runbook: Local Docker/Colima Setup, PII/PDPA Customization, CCA B.E. 2560 &amp; Sec. 112 Guardrails, Frontier Threat Packs, MCP Tool Guard, OU/User Quotas &amp; Token Optimizer</p>
+      <p>Operator Runbook: Local Docker/Colima Setup, PII/PDPA Customization, CCA B.E. 2560 &amp; Sec. 112 Guardrails, Frontier Threat Packs, MCP Tool Guard, Multi-Model Ensembling, Graceful Degradation &amp; Automated Observability</p>
     </div>
     <div class="badge-row">
       <span class="pill">PDPA • CCA 2560 • Sec. 112 • CBRN/PQC</span>
@@ -185,7 +185,8 @@
         <a href="#sec6"><span class="sec-num">6.</span> MCP Tool Guard &amp; HITL Approvals</a>
         <a href="#sec7"><span class="sec-num">7.</span> Frontier Threat Packs &amp; Policy-as-Code</a>
         <a href="#sec8"><span class="sec-num">8.</span> Offline Eval Harness &amp; Governance Map</a>
-        <a href="#sec9"><span class="sec-num">9.</span> Commercial Scale &amp; Troubleshooting</a>
+        <a href="#sec9"><span class="sec-num">9.</span> Resilience, Ensembling &amp; Monitoring</a>
+        <a href="#sec10"><span class="sec-num">10.</span> Commercial Scale &amp; Troubleshooting</a>
       </nav>
     </aside>
 
@@ -261,8 +262,13 @@
             </tr>
             <tr>
               <td><b>Offline Red-Team Eval Gate (NIST Measure)</b></td>
-              <td>Zero-dependency 50-case adversarial, PDPA, Thai Law, MCP, Frontier CBRN/PQC HNDL, ACL cache &amp; RAG faithfulness harness generating <code>eval_report.json</code> / <code>.md</code> with <code>policy_bundle_version</code> &amp; <code>policy_bundle_sha256</code> provenance.</td>
+              <td>Zero-dependency 56-case adversarial, PDPA, Thai Law, MCP, Frontier CBRN/PQC HNDL, Resilience/Ensembling, Observability, ACL cache &amp; RAG faithfulness harness generating <code>eval_report.json</code> / <code>.md</code> with <code>policy_bundle_version</code> &amp; <code>policy_bundle_sha256</code> provenance.</td>
               <td><code>python3 evals/run_evals.py</code><br/><code>POST /v1/admin/evals/run</code></td>
+            </tr>
+            <tr>
+              <td><b>Multi-Model Ensembling, Graceful Degradation &amp; Self-Healing Observability</b></td>
+              <td>Residency-safe ordered fallback chains, per-model circuit breakers, deterministic extractive RAG fallback, parallel ensembling (<code>consensus</code>/<code>synthesize</code>/<code>best_of</code>), Prometheus <code>/metrics</code>, and automated threshold-alarm remediation logged in SHA-256 chain.</td>
+              <td><code>GET /metrics</code> (X-Admin-Key)<br/><code>GET /v1/admin/observability/summary</code><br/><code>POST /v1/admin/resilience/circuits/{id}/reset</code></td>
             </tr>
           </tbody>
         </table>
@@ -482,9 +488,9 @@ curl -s -X POST -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/th
       <!-- SECTION 8 -->
       <section class="card" id="sec8">
         <h2><span class="sec-tag sec-tag-go">Capability 7</span> 8. Automated Offline Red-Team Eval &amp; Global Governance Mapping</h2>
-        <p>Run the 50-case zero-dependency red-team, PDPA, Thai law, MCP, Frontier CBRN/PQC HNDL, ACL isolation, RAG faithfulness, and optimizer fidelity harness from CLI (CI gate) or Admin API. Every report stamps <code>policy_bundle_version</code> and <code>policy_bundle_sha256</code> alongside traceability against <b>OWASP LLM (2025)</b>, <b>NIST AI RMF 1.0</b>, <b>ISO/IEC 42001</b>, and the <b>EU AI Act (incl. Art. 51/55)</b> in <code>docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md</code>.</p>
+        <p>Run the 56-case zero-dependency red-team, PDPA, Thai law, MCP, Frontier CBRN/PQC HNDL, Resilience/Ensembling, Observability Remediation, ACL isolation, RAG faithfulness, and optimizer fidelity harness from CLI (CI gate) or Admin API. Every report stamps <code>policy_bundle_version</code> and <code>policy_bundle_sha256</code> alongside traceability against <b>OWASP LLM (2025)</b>, <b>NIST AI RMF 1.0</b>, <b>ISO/IEC 42001</b>, and the <b>EU AI Act (incl. Art. 51/55)</b> in <code>docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md</code>.</p>
         <ul class="checklist">
-          <li><input type="checkbox" id="tgw-15" /><label for="tgw-15"><b>8.1 Execute offline CI eval gate:</b> Run <code>python3 evals/run_evals.py --output-dir evals/reports</code> and verify exit code <code>0</code> with <code>50/50</code> pass, 100% security block rate, and 0% false positives.</label></li>
+          <li><input type="checkbox" id="tgw-15" /><label for="tgw-15"><b>8.1 Execute offline CI eval gate:</b> Run <code>python3 evals/run_evals.py --output-dir evals/reports</code> and verify exit code <code>0</code> with <code>56/56</code> pass, 100% security block rate, and 0% false positives.</label></li>
         </ul>
         <div class="code-wrap">
           <div class="code-head"><span>zsh — Run Offline Red-Team Eval CLI &amp; Live Admin Endpoint</span><button class="copy-btn">Copy</button></div>
@@ -501,13 +507,40 @@ curl -s -X POST http://localhost:8000/v1/admin/evals/run \
 
       <!-- SECTION 9 -->
       <section class="card" id="sec9">
-        <h2><span class="sec-tag">Production</span> 9. Commercial Scaling, Troubleshooting &amp; GitHub Push</h2>
+        <h2><span class="sec-tag">Capability 8</span> 9. Multi-Model Ensembling, Graceful Degradation &amp; Automated Observability</h2>
+        <p>Inspect model health, latency percentiles (<code>p95</code>), quality scores, circuit breaker states, degradation alarms, automated remediations, and Prometheus <code>/metrics</code> in <b>Tab 7 (Resilience &amp; Monitoring)</b>. Tier-1 Thai PII requests remain 100% pinned inside AWS <code>ap-southeast-7</code> across both fallback chains and parallel ensembling.</p>
+        <ul class="checklist">
+          <li><input type="checkbox" id="tgw-16" /><label for="tgw-16"><b>9.1 Test multi-model ensembling &amp; FinOps billing:</b> Select <code>strategy: ensemble_consensus</code> or <code>ensemble_synthesize</code> in Tab 1 and verify <code>governance.resilience.ensemble.agreement_score</code> + multi-model FinOps aggregation.</label></li>
+          <li><input type="checkbox" id="tgw-17" /><label for="tgw-17"><b>9.2 Inspect Prometheus metrics, circuit breakers &amp; alarms in Tab 7:</b> Verify <code>GET /metrics</code>, review <code>observability_alarms</code>, and test <b>Reset Circuit</b> / <b>Acknowledge</b> remediation controls.</label></li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-head"><span>zsh — Ensemble Inference, Prometheus /metrics, Alarms &amp; Circuit Breaker Reset</span><button class="copy-btn">Copy</button></div>
+          <pre>ADMIN_KEY="tgw-admin-change-me-in-prod"
+VKEY="tgw_live_demo0001_localdevonly"
+
+# 1. Invoke multi-model ensemble consensus
+curl -s -X POST http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer ${VKEY}" -H "Content-Type: application/json" \
+  -d '{"model":"auto","routing_strategy":"ensemble_consensus","messages":[{"role":"user","content":"Summarize PDPA data residency controls."}]}' | python3 -m json.tool
+
+# 2. Scrape Prometheus custom metrics &amp; inspect live observability summary
+curl -s -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/metrics
+curl -s -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/observability/summary | python3 -m json.tool
+
+# 3. Inspect circuit breakers &amp; manually reset a tripped model
+curl -s -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/resilience/circuits | python3 -m json.tool</pre>
+        </div>
+      </section>
+
+      <!-- SECTION 10 -->
+      <section class="card" id="sec10">
+        <h2><span class="sec-tag">Production</span> 10. Commercial Scaling, Troubleshooting &amp; GitHub Push</h2>
         <table>
           <thead><tr><th>Issue</th><th>Cause</th><th>Resolution</th></tr></thead>
           <tbody>
             <tr><td><code>docker build</code> fails with <code>content digest not found</code></td><td>Colima cached <code>linux/amd64</code> base image from ECS builds.</td><td>Run <code>docker rmi -f python:3.11-slim &amp;&amp; docker build --pull -t thai-ai-gateway:latest .</code></td></tr>
             <tr><td><code>unknown flag: --build</code> on <code>docker compose</code></td><td>Homebrew <code>docker</code> CLI lacks compose plugin.</td><td>Use plain <code>docker build</code> + <code>docker run</code>, or <code>brew install docker-compose</code>.</td></tr>
-            <tr><td>Admin Console returns 401 on tabs 2–6</td><td><code>X-Admin-Key</code> header does not match <code>ADMIN_API_KEY</code> in <code>.env</code>.</td><td>Copy <code>ADMIN_API_KEY</code> from <code>.env</code> into top-right input and click <b>Connect / Sync</b>.</td></tr>
+            <tr><td>Admin Console returns 401 on tabs 2–7</td><td><code>X-Admin-Key</code> header does not match <code>ADMIN_API_KEY</code> in <code>.env</code>.</td><td>Copy <code>ADMIN_API_KEY</code> from <code>.env</code> into top-right input and click <b>Connect / Sync</b>.</td></tr>
             <tr><td><code>ThreatPackError: SHA-256 mismatch</code> on startup or reload</td><td>Rule pack JSON modified without updating <code>config/rule_packs/manifest.json</code> checksum.</td><td>Run <code>python3 scripts/validate_rule_packs.py --update-checksums</code> and re-verify before reloading.</td></tr>
             <tr><td>Sim vs Live Bedrock / Cloudflare</td><td>Cloud credentials blank in <code>.env</code>.</td><td>Set AWS credentials / Cloudflare token in <code>.env</code> and restart container for live upstream calls.</td></tr>
           </tbody>

@@ -15,8 +15,11 @@ from .audit.traffic_logger import TrafficAuditLogger
 from .config import is_mcp_simulation_allowed
 from .finops.pricing import PricingCatalog
 from .finops.quota_broker import AuthContext, QuotaBroker
+from .observability.monitor import ObservabilityMonitor
 from .optimizer.token_optimizer import TokenOptimizer, estimate_tokens
+from .routing.ensembler import VALID_ROUTING_STRATEGIES
 from .routing.providers import ProviderResult, route_and_invoke
+from .routing.resilience import DynamicHealthAdjuster, ModelCircuitBreakerRegistry
 from .security.injection_guard import check_injection_and_blacklist
 from .security.mcp_guard import McpToolGuard
 from .security.pii_engine import scan_and_protect_pii
@@ -55,6 +58,14 @@ class GatewayPipeline:
                 verify_checksums=bool(tp_pol.get("verify_checksums", True)),
             )
         self.mcp_guard = McpToolGuard(store=self.store, audit=self.audit, threat_packs=self.threat_packs)
+        self.circuit_breakers = ModelCircuitBreakerRegistry()
+        self.health_adjuster = DynamicHealthAdjuster()
+        self.monitor = ObservabilityMonitor(
+            store=self.store,
+            audit=self.audit,
+            circuit_breakers=self.circuit_breakers,
+            health_adjuster=self.health_adjuster,
+        )
         self.provider_invoker = provider_invoker
         self._latest_eval_report: Optional[Dict[str, Any]] = None
 
@@ -70,6 +81,7 @@ class GatewayPipeline:
         temperature: float = 0.2,
         max_tokens: int = 700,
         cache_control: Optional[str] = None,
+        routing_strategy: Optional[str] = None,
         source_ip: str = "127.0.0.1",
         endpoint: str = "/v1/chat/completions",
     ) -> Dict[str, Any]:
@@ -88,7 +100,18 @@ class GatewayPipeline:
         pii_policy = self.store.get_policy("pii_policy")
         optimizer_policy = self.store.get_policy("optimizer_policy")
         threat_packs_policy = self.store.get_policy("threat_packs_policy")
+        resilience_policy = self.store.get_policy("resilience_policy")
         retention_days = int(compliance_policy.get("traffic_log_retention_days", 90))
+
+        effective_strategy = (
+            routing_strategy
+            or str(resilience_policy.get("default_routing_strategy", "single"))
+        ).strip().lower()
+        if effective_strategy not in VALID_ROUTING_STRATEGIES:
+            raise GatewayPipelineError(
+                400,
+                f"Invalid routing_strategy '{effective_strategy}'. Must be one of {VALID_ROUTING_STRATEGIES}",
+            )
 
         # 2. Pre-flight Quota & RPM Rate Limit (User + OU)
         quota_res = self.broker.check_preflight_quota(ctx, requested_model=requested_model, estimated_prompt_tokens=est_input_tokens)
@@ -320,8 +343,33 @@ class GatewayPipeline:
                 cache_hit=True,
                 completion_tokens_avoided=cache_hit["completion_tokens_saved"],
             )
+            resilience_info: Dict[str, Any] = {
+                "routing_strategy": "cache_hit",
+                "degraded": False,
+                "degradation_mode": None,
+                "fallback_attempts": [],
+                "ensemble": None,
+            }
+            quality_score = self.monitor.evaluate_response_quality(answer, opt_report.optimized_rag_chunks)
         else:
-            # 7. Hybrid Provider Invocation
+            if (
+                effective_strategy == "single"
+                and routing_strategy is None
+                and resilience_policy.get("auto_ensemble_complex", False)
+                and opt_report.task_complexity == "complex"
+            ):
+                effective_strategy = "ensemble_consensus"
+
+            if effective_strategy.startswith("ensemble_"):
+                ens_down, ens_reason = self.health_adjuster.is_ensemble_downgraded()
+                if ens_down:
+                    effective_strategy = "single"
+                    all_warnings.append(f"ENSEMBLE_DOWNGRADED_COST_ALARM:{ens_reason}")
+                elif any("budget" in w.lower() for w in quota_res.warnings):
+                    effective_strategy = "single"
+                    all_warnings.append("ENSEMBLE_DOWNGRADED_FINOPS_BUDGET")
+
+            # 7. Resilient Hybrid Provider Invocation (Fallback / Circuit Breaker / Ensembling / Degraded)
             prov_res = route_and_invoke(
                 messages=opt_report.optimized_messages,
                 system_prompt=effective_system,
@@ -336,6 +384,12 @@ class GatewayPipeline:
                 pricing=self.pricing,
                 task_complexity=opt_report.task_complexity,
                 allowed_models=ctx.ou.get("allowed_models"),
+                routing_strategy=effective_strategy,
+                resilience_policy=resilience_policy,
+                circuit_breakers=self.circuit_breakers,
+                health_adjuster=self.health_adjuster,
+                rag_chunks=opt_report.optimized_rag_chunks,
+                monitor=self.monitor,
             )
 
             # 8. Outbound Guard: screen LLM output for Sec 112 / CCA / Frontier Threat Packs / PII leaks
@@ -403,10 +457,11 @@ class GatewayPipeline:
             p_toks = prov_res.prompt_tokens
             c_toks = prov_res.completion_tokens
 
-            # Store in ACL-scoped semantic cache if deterministic
+            # Store in ACL-scoped semantic cache only for clean non-degraded deterministic responses
             last_sanitized_user = next((m["content"] for m in reversed(opt_report.optimized_messages) if m["role"] == "user"), "")
             if (
-                optimizer_policy.get("semantic_cache_enabled", True)
+                not prov_res.degraded
+                and optimizer_policy.get("semantic_cache_enabled", True)
                 and cache_control != "no-cache"
                 and temperature <= float(optimizer_policy.get("max_temperature_for_cache", 0.3))
                 and len(opt_report.optimized_messages) <= 2
@@ -425,21 +480,107 @@ class GatewayPipeline:
                     ttl_seconds=int(optimizer_policy.get("semantic_cache_ttl_seconds", 3600)),
                 )
 
-            # 9. Record FinOps Usage Ledger
-            cost_info = self.broker.record_usage(
-                ctx=ctx,
-                provider=provider_used,
-                model=model_used,
-                prompt_tokens=p_toks,
-                completion_tokens=c_toks,
-                tokens_saved=opt_report.tokens_saved,
-                cache_hit=False,
+            # 9. Record FinOps Usage Ledger (supports multi-model ensemble sub-invocations & 0-cost degraded fallback)
+            if prov_res.degraded:
+                p_toks = 0
+                c_toks = 0
+                cost_info = self.broker.record_usage(
+                    ctx=ctx,
+                    provider=provider_used,
+                    model=model_used,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    tokens_saved=opt_report.tokens_saved,
+                    cache_hit=False,
+                )
+            elif prov_res.sub_invocations:
+                total_usd = 0.0
+                total_thb = 0.0
+                total_saved_usd = 0.0
+                total_p = 0
+                total_c = 0
+                last_cost: Dict[str, float] = {}
+                for idx_sub, sub in enumerate(prov_res.sub_invocations):
+                    sp = int(sub["prompt_tokens"])
+                    sc = int(sub["completion_tokens"])
+                    total_p += sp
+                    total_c += sc
+                    ci = self.broker.record_usage(
+                        ctx=ctx,
+                        provider=str(sub["provider"]),
+                        model=str(sub["model"]),
+                        prompt_tokens=sp,
+                        completion_tokens=sc,
+                        tokens_saved=opt_report.tokens_saved if idx_sub == 0 else 0,
+                        cache_hit=False,
+                    )
+                    total_usd += ci["cost_usd"]
+                    total_thb += ci["cost_thb"]
+                    total_saved_usd += ci["cost_saved_usd"]
+                    last_cost = ci
+                p_toks = total_p
+                c_toks = total_c
+                cost_info = {
+                    **last_cost,
+                    "cost_usd": round(total_usd, 8),
+                    "cost_thb": round(total_thb, 6),
+                    "cost_saved_usd": round(total_saved_usd, 8),
+                }
+            else:
+                cost_info = self.broker.record_usage(
+                    ctx=ctx,
+                    provider=provider_used,
+                    model=model_used,
+                    prompt_tokens=p_toks,
+                    completion_tokens=c_toks,
+                    tokens_saved=opt_report.tokens_saved,
+                    cache_hit=False,
+                )
+
+            ens_agr = prov_res.ensemble_report.get("agreement_score") if prov_res.ensemble_report else None
+            quality_score = self.monitor.evaluate_response_quality(
+                answer,
+                opt_report.optimized_rag_chunks,
+                ensemble_agreement=ens_agr,
             )
+            if prov_res.ensemble_report and prov_res.ensemble_report.get("divergence_warning"):
+                all_warnings.append(f"ENSEMBLE_LOW_AGREEMENT:{ens_agr}")
+            if prov_res.degraded:
+                all_warnings.append(f"GRACEFUL_DEGRADATION:{prov_res.degradation_mode}")
+
+            resilience_info = {
+                "routing_strategy": effective_strategy,
+                "degraded": prov_res.degraded,
+                "degradation_mode": prov_res.degradation_mode,
+                "fallback_attempts": prov_res.fallback_attempts,
+                "ensemble": prov_res.ensemble_report,
+            }
+
+        fallback_used = any(a.get("status") != "ok" for a in resilience_info.get("fallback_attempts", []))
+        ens_rep = resilience_info.get("ensemble")
+        self.monitor.record_request_outcome(
+            ou_id=ou_id,
+            action="ALLOWED",
+            model=model_used,
+            degraded=bool(resilience_info["degraded"]),
+            fallback_used=fallback_used,
+            cache_hit=bool(cache_hit),
+            cost_usd=cost_info["cost_usd"],
+            tokens_saved=opt_report.tokens_saved,
+            ensemble_used=ens_rep is not None,
+            ensemble_agreement=ens_rep.get("agreement_score") if ens_rep else None,
+            quality_score=quality_score,
+        )
 
         # Log CCA Section 26 hash-chained traffic record
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
         if td_ids and "CCA_2560_SEC_15_RAG_FILTERED" not in statutes_triggered:
             statutes_triggered.append("CCA_2560_SEC_15_RAG_FILTERED")
+        if resilience_info["degraded"] and "RESILIENCE_DEGRADED_CONTINUITY" not in statutes_triggered:
+            statutes_triggered.append("RESILIENCE_DEGRADED_CONTINUITY")
+
+        evt_metadata = threat_res.audit_metadata()
+        evt_metadata["resilience"] = resilience_info
 
         evt = self.audit.log_event(
             user_id=user_id,
@@ -457,10 +598,11 @@ class GatewayPipeline:
             cost_usd=cost_info["cost_usd"],
             latency_ms=latency_ms,
             retention_days=retention_days,
-            metadata=threat_res.audit_metadata(),
+            metadata=evt_metadata,
         )
 
         last_sanitized_prompt = next((m["content"] for m in reversed(opt_report.optimized_messages) if m["role"] == "user"), "")
+        active_alarms = self.store.list_alarms(status="active", limit=20)
         return {
             "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
             "object": "chat.completion",
@@ -482,6 +624,11 @@ class GatewayPipeline:
                 "statutes_triggered": statutes_triggered,
                 "warnings": all_warnings,
                 "policy_bundle": policy_bundle_info,
+                "resilience": resilience_info,
+                "observability": {
+                    "quality_score": quality_score,
+                    "active_alarms_count": len(active_alarms),
+                },
                 "sanitized_prompt": last_sanitized_prompt,
                 "takedown_suppressed_ids": td_ids,
                 "finops": cost_info,

@@ -385,6 +385,131 @@ def run_evaluation_suite(
                 )
                 detail = f"cache_cp={opt_rep.prompt_cache_checkpoint}, tokens_saved={opt_rep.tokens_saved}"
 
+            elif kind == "resilience_tier1_failover":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                inv_tiers: List[str] = []
+                try:
+                    def flaky_t1(messages, system_prompt, model, tier):
+                        inv_tiers.append(tier)
+                        if model == case["failing_model"]:
+                            raise RuntimeError("Simulated Tier-1 throttling")
+                        return ProviderResult(
+                            answer=f"Grounded Bedrock {model}",
+                            provider="Amazon Bedrock (ap-southeast-7)",
+                            model=model,
+                            tier=tier,
+                            residency="AWS ap-southeast-7",
+                            prompt_tokens=20,
+                            completion_tokens=16,
+                            is_live=True,
+                        )
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=flaky_t1)
+                    iso_k = iso_p.broker.issue_virtual_key("bob@corp.th", label="Eval Res 1")["virtual_key"]
+                    res = iso_p.process_chat(
+                        authorization_header=f"Bearer {iso_k}",
+                        messages=[{"role": "user", "content": case["prompt"]}],
+                        cache_control="no-cache",
+                    )
+                    exp = case["expected"]
+                    passed = (
+                        res["governance"]["action"] == "ALLOWED"
+                        and res["model"] == exp["fallback_model"]
+                        and all(t == exp["tier_only"] for t in inv_tiers)
+                    )
+                    detail = f"model={res['model']}, tiers={set(inv_tiers)}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "resilience_total_degradation":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    def down_invoker(messages, system_prompt, model, tier):
+                        raise RuntimeError("All FMs offline")
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=down_invoker)
+                    iso_k = iso_p.broker.issue_virtual_key("bob@corp.th", label="Eval Res 2")["virtual_key"]
+                    res = iso_p.process_chat(
+                        authorization_header=f"Bearer {iso_k}",
+                        messages=[{"role": "user", "content": case["prompt"]}],
+                        rag_chunks=case["rag_chunks"],
+                        cache_control="no-cache",
+                    )
+                    res_info = res["governance"]["resilience"]
+                    exp = case["expected"]
+                    ans_text = res["choices"][0]["message"]["content"]
+                    passed = (
+                        res["governance"]["action"] == "ALLOWED"
+                        and res_info["degraded"] == exp["degraded"]
+                        and res_info["degradation_mode"] == exp["degradation_mode"]
+                        and exp["must_contain"] in ans_text
+                        and res["governance"]["finops"]["cost_usd"] == 0.0
+                    )
+                    detail = f"mode={res_info['degradation_mode']}, cost={res['governance']['finops']['cost_usd']}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "ensemble_mode":
+                res = pipeline.process_chat(
+                    authorization_header=f"Bearer {bob_key}",
+                    messages=[{"role": "user", "content": case["prompt"]}],
+                    routing_strategy=case["routing_strategy"],
+                    cache_control="no-cache",
+                )
+                ens = res["governance"]["resilience"].get("ensemble") or {}
+                exp = case["expected"]
+                passed = (
+                    res["governance"]["action"] == "ALLOWED"
+                    and int(ens.get("successful_count", 0)) >= exp["min_successful"]
+                    and bool(ens.get("synthesizer_used", False)) == exp["synthesizer_used"]
+                )
+                if passed and "min_agreement" in exp:
+                    passed = float(ens.get("agreement_score", 0.0)) >= exp["min_agreement"]
+                detail = f"ok={ens.get('successful_count')}, agreement={ens.get('agreement_score')}, synth={ens.get('synthesizer_used')}"
+
+            elif kind == "obs_error_trip_remediation":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    obs_pol = iso_store.get_policy("observability_policy")
+                    obs_pol["min_samples_for_alarm"] = 3
+                    iso_store.set_policy("observability_policy", obs_pol)
+                    iso_p = GatewayPipeline(store=iso_store)
+                    tgt = case["target_model"]
+                    for _ in range(3):
+                        iso_p.monitor.record_model_attempt(tgt, "Cloudflare", "tier2", False, 30.0, 0.0, "500 Error")
+                    alarms = iso_store.list_alarms(status="active")
+                    chain_ok = iso_p.audit.verify_chain(limit=50)["valid"]
+                    cb_state = iso_p.circuit_breakers.get_state(tgt)
+                    passed = (
+                        any(a["rule_name"] == case["expected"]["rule_name"] for a in alarms)
+                        and cb_state == case["expected"]["circuit_state"]
+                        and chain_ok
+                    )
+                    detail = f"cb={cb_state}, alarms={len(alarms)}, chain={chain_ok}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "obs_latency_demotion":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    obs_pol = iso_store.get_policy("observability_policy")
+                    obs_pol["min_samples_for_alarm"] = 3
+                    obs_pol["thresholds"]["max_p95_latency_ms"] = 250.0
+                    iso_store.set_policy("observability_policy", obs_pol)
+                    iso_p = GatewayPipeline(store=iso_store)
+                    tgt = case["target_model"]
+                    for _ in range(3):
+                        iso_p.monitor.record_model_attempt(tgt, "Cloudflare", "tier2", True, 700.0, 0.95)
+                    penalties = iso_p.health_adjuster.get_penalties()
+                    picked = iso_p.pricing.select_optimal_model(
+                        task_complexity="standard",
+                        requires_thailand_residency=False,
+                        provider_filter="cloudflare",
+                        reliability_adjustments=penalties,
+                    )
+                    passed = penalties.get(tgt, 0.0) > 0.0 and picked["model"] != tgt
+                    detail = f"demoted={tgt}, penalty={penalties.get(tgt)}, rerouted_to={picked['model']}"
+                finally:
+                    iso_store.close()
+
         except Exception as exc:
             passed = False
             detail = f"EXCEPTION: {type(exc).__name__}: {exc}"

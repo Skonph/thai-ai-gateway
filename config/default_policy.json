@@ -149,5 +149,69 @@
     "enforce_mcp": true,
     "decode_base64": true,
     "pack_overrides": {}
+  },
+  "resilience_policy": {
+    "enabled": true,
+    "default_routing_strategy": "single",
+    "auto_ensemble_complex": false,
+    "allow_tier2_fallback_to_tier1": true,
+    "enable_rule_based_degradation": true,
+    "circuit_breaker": {
+      "failure_threshold": 3,
+      "recovery_timeout_seconds": 60,
+      "half_open_max_probes": 1
+    },
+    "fallback_chains": {
+      "tier1_complex": [
+        "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "apac.amazon.nova-pro-v1:0",
+        "apac.amazon.nova-lite-v1:0",
+        "apac.amazon.nova-micro-v1:0"
+      ],
+      "tier1_standard": [
+        "apac.amazon.nova-lite-v1:0",
+        "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+        "apac.amazon.nova-micro-v1:0"
+      ],
+      "tier2_complex": [
+        "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+        "@cf/meta/llama-3.1-8b-instruct"
+      ],
+      "tier2_standard": [
+        "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+        "@cf/meta/llama-3.1-8b-instruct",
+        "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+      ]
+    },
+    "ensemble": {
+      "max_models": 3,
+      "min_agreement_threshold": 0.45,
+      "per_model_timeout_seconds": 15.0,
+      "budget_guard_ratio": 0.80,
+      "tier1_synthesizer_model": "apac.amazon.nova-pro-v1:0",
+      "tier2_synthesizer_model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+    }
+  },
+  "observability_policy": {
+    "enabled": true,
+    "rolling_window_seconds": 300,
+    "min_samples_for_alarm": 5,
+    "thresholds": {
+      "max_error_rate": 0.30,
+      "max_p95_latency_ms": 4000.0,
+      "max_low_quality_rate": 0.25,
+      "min_ensemble_agreement": 0.45,
+      "max_degraded_rate": 0.20,
+      "max_window_cost_usd": 25.0
+    },
+    "auto_remediation": {
+      "enabled": true,
+      "trip_circuit_on_error_alarm": true,
+      "demote_model_on_latency_or_quality_alarm": true,
+      "demotion_reliability_penalty": 0.20,
+      "demotion_ttl_seconds": 300,
+      "downgrade_ensemble_on_cost_alarm": true
+    }
   }
 }
