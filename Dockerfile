@@ -1,5 +1,9 @@
 FROM python:3.11-slim AS runtime
 
+LABEL org.opencontainers.image.source="https://github.com/Skonph/thai-ai-gateway" \
+      org.opencontainers.image.description="Thai Enterprise AI Security, Compliance (PDPA, CCA B.E. 2560, Sec. 112), Frontier Threat Packs, Resilient Ensembling & Observability Gateway" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app/src:/app \

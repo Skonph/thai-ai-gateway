@@ -171,6 +171,8 @@ jobs:
     needs: devsecops-quality-and-build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    outputs:
+      ghcr_status: ${{ steps.push.outputs.ghcr_status }}
     permissions:
       contents: read
       packages: write
@@ -186,6 +188,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build & Push Versioned Container Image to GHCR
+        id: push
         env:
           REL_VER: ${{ needs.devsecops-quality-and-build.outputs.release_ver }}
           IS_PRE: ${{ needs.devsecops-quality-and-build.outputs.is_prerelease }}
@@ -197,15 +200,20 @@ jobs:
           if [ "${IS_PRE}" = "false" ]; then
             TAGS="${TAGS} -t ${IMAGE}:latest"
           fi
-          docker build ${TAGS} .
-          docker push "${IMAGE}:${REL_VER}"
-          if [ "${IS_PRE}" = "false" ]; then
-            docker push "${IMAGE}:latest"
+          docker build --label "org.opencontainers.image.source=https://github.com/${REPO_FULL}" ${TAGS} .
+          if docker push "${IMAGE}:${REL_VER}"; then
+            if [ "${IS_PRE}" = "false" ]; then
+              docker push "${IMAGE}:latest"
+            fi
+            echo "ghcr_status=published" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::GHCR push denied for ${IMAGE}:${REL_VER} (enable package write access or pre-link package in GitHub Packages settings). Continuing with source/SBOM/policy release assets."
+            echo "ghcr_status=skipped_registry_denied" >> "$GITHUB_OUTPUT"
           fi
 
   publish-github-release:
     needs: [devsecops-quality-and-build, publish-container-ghcr]
-    if: github.ref_type == 'tag'
+    if: always() && needs.devsecops-quality-and-build.result == 'success' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -228,6 +236,7 @@ jobs:
           APP_VER: ${{ needs.devsecops-quality-and-build.outputs.app_version }}
           BUNDLE_VER: ${{ needs.devsecops-quality-and-build.outputs.bundle_version }}
           IS_PRE: ${{ needs.devsecops-quality-and-build.outputs.is_prerelease }}
+          GHCR_STATUS: ${{ needs.publish-container-ghcr.outputs.ghcr_status }}
           TAG: ${{ github.ref_name }}
           REPO_FULL: ${{ github.repository }}
         shell: bash
@@ -239,13 +248,18 @@ jobs:
             PRE_FLAG="--prerelease"
             STAGE_LABEL="Canary Pre-Release (CI + Docker Smoke + Shadow->Enforce Canary Verified)"
           fi
+          if [ "${GHCR_STATUS}" = "published" ]; then
+            CONTAINER_LINE="\`${IMAGE}\` (pushed to GHCR)"
+          else
+            CONTAINER_LINE="Docker runtime verified cleanly in CI (\`docker build\` + live \`/health\`, \`/metrics\`, \`ensemble_consensus\` smoke gate); build locally from source tarball via \`docker build -t thai-ai-gateway:${REL_VER} .\` (GHCR push skipped: \`${GHCR_STATUS}\`)"
+          fi
           cat > release_notes.md <<EOF
           ## Thai Enterprise AI Gateway \`${TAG}\` (${STAGE_LABEL})
 
           - **Application Version:** \`v${APP_VER}\`
           - **Policy Bundle Version:** \`v${BUNDLE_VER}\`
           - **DevSecOps Gates Passed:** \`verify_release_version.py\`, \`validate_rule_packs.py\`, 37+ unit/integration tests, 56-case red-team & resilience eval gate, \`shadow -> enforce\` canary tarball gate, CycloneDX 1.5 SBOM, and live Docker \`/health\` + \`/metrics\` + \`ensemble_consensus\` smoke test.
-          - **Container Image:** \`${IMAGE}\`
+          - **Container Image:** ${CONTAINER_LINE}
 
           ### Release Assets
           - \`thai-ai-gateway-v${REL_VER}.tar.gz\` — Signed-commit reproducible source archive
