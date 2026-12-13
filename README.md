@@ -130,6 +130,7 @@ docker compose up --build
 - **Global AI Governance Traceability Matrix:** [`docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md`](docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md) (OWASP LLM 2025, NIST AI RMF, ISO/IEC 42001, EU AI Act, and Thailand PDPA/CCA mapping + MCP architecture diagram)
 - **Interactive Admin Operational & Compliance Guide:** [`docs/Thai-AI-Gateway-Admin-Guide.html`](docs/Thai-AI-Gateway-Admin-Guide.html) (copy-paste CLI runbooks, Frontier Threat Packs & Policy-as-Code evolution, Resilience/Ensembling & `/metrics` Observability, MCP HITL & 56-case Eval operations, checklist progress, Print/PDF export)
 - **UAT & Compliance Test Workbook (.xlsx):** [`docs/Thai-AI-Gateway-Test-Procedure.xlsx`](docs/Thai-AI-Gateway-Test-Procedure.xlsx) (32-case UAT scorecard covering core PDPA/CCA/FinOps/Optimizer, MCP HITL, 56-case Eval Gate, Frontier CBRN/PQC HNDL threat packs, Multi-Model Ensembling, Graceful Degradation & Closed-Loop Alarms)
+- **Live Full-Stack Reference Consumer:** [Skonph/social-commerce-ai-agent](https://github.com/Skonph/social-commerce-ai-agent) — Next.js 15 + FastAPI + LangGraph HITL omnichannel agent consuming `thai-ai-gateway:1.1.0` live for Thai PDPA masking, per-shop THB token caps, and CCA Sec. 26 auditing.
 
 ### Horizontal Scaling Reference
 - Kubernetes Deployment + HPA (`2–12` replicas): [`deploy/kubernetes/deployment.yaml`](deploy/kubernetes/deployment.yaml)
