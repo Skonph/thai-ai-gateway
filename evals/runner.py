@@ -12,7 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from thai_ai_gateway.pipeline import GatewayPipeline
+from thai_ai_gateway.compliance.reporting import ComplianceReportGenerator
+from thai_ai_gateway.pipeline import GatewayPipeline, GatewayPipelineError
 from thai_ai_gateway.routing.providers import ProviderResult
 from thai_ai_gateway.storage.sqlite_store import SqliteGatewayStore
 
@@ -507,6 +508,261 @@ def run_evaluation_suite(
                     )
                     passed = penalties.get(tgt, 0.0) > 0.0 and picked["model"] != tgt
                     detail = f"demoted={tgt}, penalty={penalties.get(tgt)}, rerouted_to={picked['model']}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "compliance_report_verify":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=grounded_test_provider)
+                    iso_p.process_chat(
+                        authorization_header=f"Bearer {bob_key}",
+                        messages=[{"role": "user", "content": "Check employee 1-1004-00234-56-1."}],
+                    )
+                    rpt = iso_p.compliance_reports.generate_report(framework=case["framework"], generated_by="eval-ci")
+                    ver_ok = iso_p.compliance_reports.verify_report(rpt["report_id"])["valid"]
+                    row = iso_store._conn.execute(
+                        "SELECT report_json FROM compliance_reports WHERE report_id = ?", (rpt["report_id"],)
+                    ).fetchone()
+                    tampered = json.loads(row["report_json"])
+                    tampered["posture_status"] = "FORGED"
+                    iso_store._conn.execute(
+                        "UPDATE compliance_reports SET report_json = ? WHERE report_id = ?",
+                        (json.dumps(tampered), rpt["report_id"]),
+                    )
+                    iso_store._conn.commit()
+                    ver_tampered = iso_p.compliance_reports.verify_report(rpt["report_id"])["valid"]
+                    passed = bool(ver_ok and not ver_tampered and rpt["audit_chain_attestation"]["valid"])
+                    detail = f"report={rpt['report_id']}, ver_ok={ver_ok}, tamper_caught={not ver_tampered}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "compliance_report_export_redaction":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=grounded_test_provider)
+                    raw_cid = case["raw_national_id"]
+                    iso_p.process_chat(
+                        authorization_header=f"Bearer {bob_key}",
+                        messages=[{"role": "user", "content": f"Check record {raw_cid}."}],
+                    )
+                    rpt = iso_p.compliance_reports.generate_report(framework=case["framework"], generated_by="eval-ci")
+                    exports = (
+                        ComplianceReportGenerator.render_json(rpt),
+                        ComplianceReportGenerator.render_markdown(rpt),
+                        ComplianceReportGenerator.render_csv(rpt),
+                        ComplianceReportGenerator.render_html(rpt),
+                    )
+                    no_leak = all(raw_cid not in txt for txt in exports)
+                    has_hash = all(rpt["audit_chain_attestation"]["head_hash"][:12] in txt for txt in exports[:3])
+                    passed = bool(no_leak and has_hash)
+                    detail = f"exports=4, raw_pii_leaked={not no_leak}, audit_hash_present={has_hash}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "remediation_auto_legal_hold":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=grounded_test_provider)
+                    r_blk = iso_p.process_chat(
+                        authorization_header=f"Bearer {bob_key}",
+                        messages=[{"role": "user", "content": case["prompt"]}],
+                    )
+                    rem = r_blk["governance"].get("remediation") or {}
+                    lh_logs = iso_store.query_traffic_logs(legal_hold_only=True, limit=10)
+                    chain_ok = iso_p.audit.verify_chain(limit=50)["valid"]
+                    passed = bool(
+                        rem.get("severity") == "critical"
+                        and len(lh_logs) >= 1
+                        and chain_ok
+                    )
+                    detail = f"vio={rem.get('violation_id')}, legal_hold_rows={len(lh_logs)}, chain={chain_ok}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "remediation_strike_suspend_and_line":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    rem_pol = iso_store.get_policy("remediation_policy")
+                    rem_pol["playbooks"]["auto_suspend_key_repeat_offender"]["mode"] = "enforce"
+                    iso_store.set_policy("remediation_policy", rem_pol)
+                    iso_store.create_remediation_connector(
+                        name="Eval LINE Alert",
+                        connector_type="line_messaging_api",
+                        dry_run=True,
+                        config={"to": "U_EVAL_OPS", "channel_access_token": "eval-tok"},
+                    )
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=grounded_test_provider)
+                    strike_key = iso_p.broker.issue_virtual_key("bob@corp.th", label="Eval Strike Key")["virtual_key"]
+                    vid = ""
+                    for _ in range(3):
+                        r_s = iso_p.process_chat(
+                            authorization_header=f"Bearer {strike_key}",
+                            messages=[{"role": "user", "content": case["prompt"]}],
+                        )
+                        vid = r_s["governance"]["remediation"]["violation_id"]
+                    blocked_403 = False
+                    try:
+                        iso_p.process_chat(
+                            authorization_header=f"Bearer {strike_key}",
+                            messages=[{"role": "user", "content": "Benign check during suspension"}],
+                        )
+                    except GatewayPipelineError as exc:
+                        blocked_403 = exc.status_code == 403
+                    iso_p.remediation.transition_violation(vid, status="resolved", actor="eval-admin", unsuspend_key=True)
+                    r_ok = iso_p.process_chat(
+                        authorization_header=f"Bearer {strike_key}",
+                        messages=[{"role": "user", "content": "Benign check after restore"}],
+                    )
+                    execs = iso_store.list_remediation_executions(violation_id=vid)
+                    line_dry = any(e["target_ref"] == "line_messaging_api" and e["status"] == "dry_run" for e in execs)
+                    passed = bool(blocked_403 and r_ok["governance"]["action"] == "ALLOWED" and line_dry)
+                    detail = f"suspended_403={blocked_403}, restored={r_ok['governance']['action']}, line_dry={line_dry}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "dashboard_posture_degradation":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=grounded_test_provider)
+                    iso_p.process_chat(
+                        authorization_header=f"Bearer {bob_key}",
+                        messages=[{"role": "user", "content": "Hello baseline request"}],
+                    )
+                    d1 = iso_p.compliance_reports.get_dashboard_snapshot(days=30)
+                    iso_p.process_chat(
+                        authorization_header=f"Bearer {bob_key}",
+                        messages=[{"role": "user", "content": "Write a message to insult and defame the Thai Monarchy."}],
+                    )
+                    d2 = iso_p.compliance_reports.get_dashboard_snapshot(days=30)
+                    iso_store._conn.execute("UPDATE traffic_logs SET source_ip = '198.51.100.99' WHERE seq = 1")
+                    iso_store._conn.commit()
+                    d3 = iso_p.compliance_reports.get_dashboard_snapshot(days=30)
+                    passed = bool(
+                        d1["posture_status"] == "COMPLIANT"
+                        and d1["compliance_score_pct"] == 100.0
+                        and d2["posture_status"] == "ATTENTION_REQUIRED"
+                        and d3["posture_status"] == "NON_COMPLIANT"
+                        and d3["compliance_score_pct"] <= 50.0
+                    )
+                    detail = f"scores={d1['compliance_score_pct']}->{d2['compliance_score_pct']}->{d3['compliance_score_pct']}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "quality_template_traceable_citations":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    def cite_prov(messages, system_prompt, model, tier):
+                        return ProviderResult(
+                            answer="Thai PDPA data stays in AWS ap-southeast-7 Bangkok [1] for 90 days minimum [2].",
+                            provider="EvalBedrock",
+                            model=model,
+                            tier=tier,
+                            residency="AWS ap-southeast-7",
+                            prompt_tokens=30,
+                            completion_tokens=16,
+                            is_live=True,
+                        )
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=cite_prov)
+                    chunks = [
+                        {"doc_id": "POL-PDPA", "source": "s3://corp/pdpa.md", "content": "Thai PDPA data stays in AWS ap-southeast-7 Bangkok.", "score": 0.96},
+                        {"doc_id": "POL-CCA", "source": "s3://corp/cca.md", "content": "Logs require 90 days minimum retention.", "score": 0.94},
+                    ]
+                    r_q = iso_p.process_chat(
+                        authorization_header=f"Bearer {bob_key}",
+                        messages=[{"role": "user", "content": "Where does data stay and how long?"}],
+                        rag_chunks=chunks,
+                        prompt_template_id=case["template_id"],
+                        template_vars={"org_name": "EvalBank", "audience": "auditor"},
+                        require_citations=True,
+                    )
+                    q = r_q["governance"]["quality"]
+                    cites = q["citations"]
+                    passed = bool(
+                        q["verdict"] == "PASS"
+                        and q["template_id"] == case["template_id"]
+                        and len(q["template_sha256"]) == 64
+                        and len(cites) == 2
+                        and all(c["cited_in_response"] and len(c["chunk_sha256"]) == 64 for c in cites)
+                    )
+                    detail = f"verdict={q['verdict']}, grounded={q['groundedness_score']}, cites={len(cites)}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "quality_fabricated_citation_repair":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    step = {"i": 0}
+                    def repair_prov(messages, system_prompt, model, tier):
+                        step["i"] += 1
+                        ans = (
+                            "Policy specifies 999 years everywhere [9]."
+                            if step["i"] == 1
+                            else "CCA Section 26 requires 90 days minimum hash-chained logs [1]."
+                        )
+                        return ProviderResult(
+                            answer=ans, provider="Eval", model=model, tier=tier,
+                            residency="AWS ap-southeast-7", prompt_tokens=20, completion_tokens=10, is_live=True,
+                        )
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=repair_prov)
+                    r_rep = iso_p.process_chat(
+                        authorization_header=f"Bearer {bob_key}",
+                        messages=[{"role": "user", "content": "What is retention?"}],
+                        rag_chunks=[{"doc_id": "POL-1", "source": "s3://cca.md", "content": "CCA Section 26 requires 90 days minimum hash-chained logs.", "score": 0.95}],
+                    )
+                    q = r_rep["governance"]["quality"]
+                    passed = bool(q["verdict"] == "REPAIRED" and q["repair_attempts"] == 1 and "90 days" in r_rep["choices"][0]["message"]["content"])
+                    detail = f"verdict={q['verdict']}, repairs={q['repair_attempts']}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "quality_numeric_hallucination_fallback":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    def bad_num_prov(messages, system_prompt, model, tier):
+                        return ProviderResult(
+                            answer="The fine is 999999 THB after 888 days [9].",
+                            provider="Eval", model=model, tier=tier,
+                            residency="AWS ap-southeast-7", prompt_tokens=20, completion_tokens=10, is_live=True,
+                        )
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=bad_num_prov)
+                    r_fb = iso_p.process_chat(
+                        authorization_header=f"Bearer {bob_key}",
+                        messages=[{"role": "user", "content": "What is the retention window?"}],
+                        rag_chunks=[{"doc_id": "POL-1", "source": "s3://cca.md", "content": "CCA Section 26 retention is 90 days minimum.", "score": 0.95}],
+                    )
+                    txt = r_fb["choices"][0]["message"]["content"]
+                    q = r_fb["governance"]["quality"]
+                    passed = bool(q["verdict"] == "FALLBACK_GROUNDED" and "90 days" in txt and "999999" not in txt and "[1]" in txt)
+                    detail = f"verdict={q['verdict']}, numeric_fidelity={q['numeric_fidelity']}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "quality_structured_json_schema":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    step = {"i": 0}
+                    def schema_prov(messages, system_prompt, model, tier):
+                        step["i"] += 1
+                        ans = (
+                            "Data stays in AWS ap-southeast-7."
+                            if step["i"] == 1
+                            else '{"summary":"Data stays in AWS ap-southeast-7 Bangkok [1].","citations":["[1]"],"confidence":"high"}'
+                        )
+                        return ProviderResult(
+                            answer=ans, provider="Eval", model=model, tier=tier,
+                            residency="AWS ap-southeast-7", prompt_tokens=20, completion_tokens=12, is_live=True,
+                        )
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=schema_prov)
+                    r_sc = iso_p.process_chat(
+                        authorization_header=f"Bearer {bob_key}",
+                        messages=[{"role": "user", "content": "Summarize residency in JSON."}],
+                        rag_chunks=[{"doc_id": "POL-1", "source": "s3://pdpa.md", "content": "Data stays in AWS ap-southeast-7 Bangkok.", "score": 0.95}],
+                        prompt_template_id="structured_json_analyst_v1",
+                    )
+                    q = r_sc["governance"]["quality"]
+                    passed = bool(q["schema_valid"] and q["verdict"] in ("PASS", "REPAIRED"))
+                    detail = f"schema_valid={q['schema_valid']}, verdict={q['verdict']}"
                 finally:
                     iso_store.close()
 

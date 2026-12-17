@@ -87,7 +87,8 @@ class TestGatewayPipelineE2E(unittest.TestCase):
         self.assertEqual(finops["by_ou"][0]["ou_id"], "ou-engineering")
         chain = self.pipeline.audit.verify_chain()
         self.assertTrue(chain["valid"])
-        self.assertEqual(chain["checked_records"], 4)
+        # 3 ALLOWED + 1 BLOCKED_COMPLIANCE + 1 POLICY_REMEDIATION (auto 730d Legal Hold on Sec. 112 block)
+        self.assertEqual(chain["checked_records"], 5)
 
 
 if __name__ == "__main__":

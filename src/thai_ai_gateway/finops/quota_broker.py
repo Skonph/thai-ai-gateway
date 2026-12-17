@@ -33,6 +33,18 @@ class QuotaCheckResult:
     warnings: List[str] = field(default_factory=list)
 
 
+class KeySuspendedError(Exception):
+    """Raised when a Virtual API Key is temporarily suspended by violation remediation."""
+
+    def __init__(self, key_id: str, suspended_until: str, reason: str):
+        self.key_id = key_id
+        self.suspended_until = suspended_until
+        self.reason = reason
+        super().__init__(
+            f"Virtual API key '{key_id}' is suspended until {suspended_until} due to policy remediation: {reason}"
+        )
+
+
 class QuotaBroker:
     def __init__(
         self,
@@ -71,6 +83,21 @@ class QuotaBroker:
         vk = self.store.find_virtual_key_by_hash(key_hash)
         if not vk or not vk.get("active", 0):
             return None
+        sup_until = vk.get("suspended_until")
+        if sup_until:
+            try:
+                until_dt = datetime.fromisoformat(str(sup_until))
+                if until_dt.tzinfo is None:
+                    until_dt = until_dt.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) < until_dt:
+                    raise KeySuspendedError(
+                        key_id=vk["key_id"],
+                        suspended_until=str(sup_until),
+                        reason=str(vk.get("suspension_reason") or "Policy violation strike threshold reached"),
+                    )
+                self.store.unsuspend_virtual_key(vk["key_id"])
+            except ValueError:
+                self.store.unsuspend_virtual_key(vk["key_id"])
         user = self.store.get_user(vk["user_id"])
         ou = self.store.get_ou(vk["ou_id"])
         if not user or not ou:
@@ -79,6 +106,9 @@ class QuotaBroker:
 
     def revoke_key(self, key_id: str) -> bool:
         return self.store.revoke_virtual_key(key_id)
+
+    def unsuspend_key(self, key_id: str) -> bool:
+        return self.store.unsuspend_virtual_key(key_id)
 
     def check_preflight_quota(self, ctx: AuthContext, requested_model: str, estimated_prompt_tokens: int = 0) -> QuotaCheckResult:
         user = ctx.user

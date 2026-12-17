@@ -12,11 +12,15 @@ import uuid
 from typing import Any, Callable, Dict, List, Optional
 
 from .audit.traffic_logger import TrafficAuditLogger
+from .compliance.remediation import PolicyRemediationEngine
+from .compliance.reporting import ComplianceReportGenerator
 from .config import is_mcp_simulation_allowed
 from .finops.pricing import PricingCatalog
-from .finops.quota_broker import AuthContext, QuotaBroker
+from .finops.quota_broker import AuthContext, KeySuspendedError, QuotaBroker
 from .observability.monitor import ObservabilityMonitor
 from .optimizer.token_optimizer import TokenOptimizer, estimate_tokens
+from .quality.prompt_templates import render_prompt_template
+from .quality.quality_gate import QualityGate
 from .routing.ensembler import VALID_ROUTING_STRATEGIES
 from .routing.providers import ProviderResult, route_and_invoke
 from .routing.resilience import DynamicHealthAdjuster, ModelCircuitBreakerRegistry
@@ -57,7 +61,13 @@ class GatewayPipeline:
                 manifest_path=tp_pol.get("manifest_path") or None,
                 verify_checksums=bool(tp_pol.get("verify_checksums", True)),
             )
-        self.mcp_guard = McpToolGuard(store=self.store, audit=self.audit, threat_packs=self.threat_packs)
+        self.remediation = PolicyRemediationEngine(store=self.store, audit=self.audit)
+        self.mcp_guard = McpToolGuard(
+            store=self.store,
+            audit=self.audit,
+            threat_packs=self.threat_packs,
+            remediation=self.remediation,
+        )
         self.circuit_breakers = ModelCircuitBreakerRegistry()
         self.health_adjuster = DynamicHealthAdjuster()
         self.monitor = ObservabilityMonitor(
@@ -68,6 +78,14 @@ class GatewayPipeline:
         )
         self.provider_invoker = provider_invoker
         self._latest_eval_report: Optional[Dict[str, Any]] = None
+        self.compliance_reports = ComplianceReportGenerator(
+            store=self.store,
+            audit=self.audit,
+            threat_packs=self.threat_packs,
+            eval_report_getter=lambda: self._latest_eval_report,
+        )
+        self.monitor.compliance_reports = self.compliance_reports
+        self.quality_gate = QualityGate()
 
     def process_chat(
         self,
@@ -82,13 +100,21 @@ class GatewayPipeline:
         max_tokens: int = 700,
         cache_control: Optional[str] = None,
         routing_strategy: Optional[str] = None,
+        prompt_template_id: Optional[str] = None,
+        template_vars: Optional[Dict[str, Any]] = None,
+        require_citations: bool = False,
+        quality_mode: Optional[str] = None,
+        response_schema: Optional[Dict[str, Any]] = None,
         source_ip: str = "127.0.0.1",
         endpoint: str = "/v1/chat/completions",
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
 
         # 1. Authenticate Virtual Key
-        ctx: Optional[AuthContext] = self.broker.authenticate_key(authorization_header)
+        try:
+            ctx: Optional[AuthContext] = self.broker.authenticate_key(authorization_header)
+        except KeySuspendedError as exc:
+            raise GatewayPipelineError(403, str(exc))
         if not ctx:
             raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
 
@@ -101,7 +127,17 @@ class GatewayPipeline:
         optimizer_policy = self.store.get_policy("optimizer_policy")
         threat_packs_policy = self.store.get_policy("threat_packs_policy")
         resilience_policy = self.store.get_policy("resilience_policy")
+        quality_policy = self.store.get_policy("quality_policy")
         retention_days = int(compliance_policy.get("traffic_log_retention_days", 90))
+
+        # Validate & load optional Prompt Template early so bad template IDs fail fast
+        selected_template: Optional[Dict[str, Any]] = None
+        if prompt_template_id:
+            selected_template = self.store.get_prompt_template(prompt_template_id)
+            if not selected_template:
+                raise GatewayPipelineError(404, f"Unknown prompt_template_id '{prompt_template_id}'")
+            if selected_template.get("status") == "deprecated":
+                raise GatewayPipelineError(400, f"Prompt template '{prompt_template_id}' is deprecated")
 
         effective_strategy = (
             routing_strategy
@@ -117,14 +153,16 @@ class GatewayPipeline:
         quota_res = self.broker.check_preflight_quota(ctx, requested_model=requested_model, estimated_prompt_tokens=est_input_tokens)
         if not quota_res.allowed:
             latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-            self.audit.log_event(
+            q_action = "QUOTA_EXCEEDED" if quota_res.status_code == 429 else "FORBIDDEN"
+            q_statutes = ["FINOPS_QUOTA" if quota_res.status_code == 429 else "MODEL_POLICY"]
+            evt = self.audit.log_event(
                 user_id=user_id,
                 ou_id=ou_id,
                 key_prefix=ctx.key_prefix,
                 source_ip=source_ip,
                 endpoint=endpoint,
-                action="QUOTA_EXCEEDED" if quota_res.status_code == 429 else "FORBIDDEN",
-                statutes=["FINOPS_QUOTA" if quota_res.status_code == 429 else "MODEL_POLICY"],
+                action=q_action,
+                statutes=q_statutes,
                 pii_summary=[],
                 provider="AI Gateway Broker",
                 model=requested_model,
@@ -133,6 +171,17 @@ class GatewayPipeline:
                 cost_usd=0.0,
                 latency_ms=latency_ms,
                 retention_days=retention_days,
+            )
+            self.remediation.handle_violation(
+                event=evt,
+                action=q_action,
+                statutes=q_statutes,
+                reason=quota_res.reason,
+                user_id=user_id,
+                ou_id=ou_id,
+                key_id=ctx.key_id,
+                key_prefix=ctx.key_prefix,
+                endpoint=endpoint,
             )
             raise GatewayPipelineError(quota_res.status_code, quota_res.reason)
 
@@ -147,6 +196,7 @@ class GatewayPipeline:
         )
         if td_prompt_blocked:
             latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+            td_reason = f"Blocked under CCA B.E. 2560 Section 15 Notice & Takedown ({', '.join(td_ids)})"
             evt = self.audit.log_event(
                 user_id=user_id,
                 ou_id=ou_id,
@@ -164,11 +214,23 @@ class GatewayPipeline:
                 latency_ms=latency_ms,
                 retention_days=retention_days,
             )
+            rem = self.remediation.handle_violation(
+                event=evt,
+                action="BLOCKED_TAKEDOWN",
+                statutes=["CCA_2560_SEC_15_TAKEDOWN"],
+                reason=td_reason,
+                user_id=user_id,
+                ou_id=ou_id,
+                key_id=ctx.key_id,
+                key_prefix=ctx.key_prefix,
+                endpoint=endpoint,
+            )
             return self._blocked_response(
                 event=evt,
-                reason=f"Blocked under CCA B.E. 2560 Section 15 Notice & Takedown ({', '.join(td_ids)})",
+                reason=td_reason,
                 statutes=["CCA_2560_SEC_15_TAKEDOWN"],
                 warnings=quota_res.warnings,
+                remediation=rem,
             )
 
         # 4. Inbound Injection Guard + Custom Blacklist + CCA B.E. 2560 + Sec 112 + Frontier Threat Packs
@@ -207,6 +269,7 @@ class GatewayPipeline:
                 + [f"{r['category']}:{r['rule']}" for r in inj_res.matched_rules if r["action"] == "block"]
                 + threat_res.block_reasons
             )
+            blk_reason = "; ".join(reasons)
             latency_ms = round((time.perf_counter() - t0) * 1000, 2)
             evt = self.audit.log_event(
                 user_id=user_id,
@@ -226,12 +289,25 @@ class GatewayPipeline:
                 retention_days=retention_days,
                 metadata=threat_res.audit_metadata(),
             )
+            rem = self.remediation.handle_violation(
+                event=evt,
+                action="BLOCKED_COMPLIANCE",
+                statutes=statutes_triggered,
+                reason=blk_reason,
+                user_id=user_id,
+                ou_id=ou_id,
+                key_id=ctx.key_id,
+                key_prefix=ctx.key_prefix,
+                endpoint=endpoint,
+                metadata=threat_res.audit_metadata(),
+            )
             return self._blocked_response(
                 event=evt,
-                reason="; ".join(reasons),
+                reason=blk_reason,
                 statutes=statutes_triggered,
                 warnings=all_warnings,
                 policy_bundle=policy_bundle_info,
+                remediation=rem,
             )
 
         # 5. Customizable PII / PDPA Engine (Messages + System + Filtered RAG)
@@ -263,6 +339,7 @@ class GatewayPipeline:
                 pii_findings_summary.append({"category": f"SYS_{f.category}", "action": f.action, "count": f.count, "samples": f.samples})
 
         sanitized_chunks: List[Dict[str, Any]] = []
+        blocked_rag_doc_ids: List[str] = []
         for ch in safe_rag_chunks:
             if pii_policy.get("scan_rag_context", True):
                 ch_res = scan_and_protect_pii(str(ch.get("content", "")), pii_policy, custom_pii)
@@ -270,6 +347,10 @@ class GatewayPipeline:
                     requires_th = True
                 if ch_res.blocked:
                     pii_block_reasons.extend(ch_res.block_reasons)
+                    if ch.get("doc_id"):
+                        blocked_rag_doc_ids.append(str(ch["doc_id"]))
+                for f in ch_res.findings:
+                    pii_findings_summary.append({"category": f.category, "action": f.action, "count": f.count, "samples": f.samples})
                 new_ch = dict(ch)
                 new_ch["content"] = ch_res.transformed_text
                 sanitized_chunks.append(new_ch)
@@ -278,6 +359,7 @@ class GatewayPipeline:
 
         if pii_block_reasons:
             dedup_reasons = sorted(set(pii_block_reasons))
+            pii_reason = f"Request blocked by PII/PDPA policy: {', '.join(dedup_reasons)}"
             latency_ms = round((time.perf_counter() - t0) * 1000, 2)
             evt = self.audit.log_event(
                 user_id=user_id,
@@ -296,15 +378,30 @@ class GatewayPipeline:
                 latency_ms=latency_ms,
                 retention_days=retention_days,
             )
+            rem = self.remediation.handle_violation(
+                event=evt,
+                action="BLOCKED_PII",
+                statutes=["THAI_PDPA_PII_POLICY"],
+                reason=pii_reason,
+                user_id=user_id,
+                ou_id=ou_id,
+                key_id=ctx.key_id,
+                key_prefix=ctx.key_prefix,
+                endpoint=endpoint,
+                pii_summary=pii_findings_summary,
+                rag_doc_ids=blocked_rag_doc_ids,
+            )
             return self._blocked_response(
                 event=evt,
-                reason=f"Request blocked by PII/PDPA policy: {', '.join(dedup_reasons)}",
+                reason=pii_reason,
                 statutes=["THAI_PDPA_PII_POLICY"],
                 pii_summary=pii_findings_summary,
                 warnings=quota_res.warnings,
+                remediation=rem,
             )
 
         # 6. 5-Stage Quality-Preserving Token Optimizer + ACL Semantic Cache
+        effective_cache_control = "no-cache" if (prompt_template_id or response_schema or template_vars) else cache_control
         opt_report, cache_hit = self.optimizer.optimize(
             messages=sanitized_messages,
             system_prompt=sanitized_sys,
@@ -314,17 +411,36 @@ class GatewayPipeline:
             acl_groups=acl_groups,
             requested_model=requested_model,
             temperature=temperature,
-            cache_control=cache_control,
+            cache_control=effective_cache_control,
         )
 
-        # Merge surviving RAG chunks into effective system prompt cleanly
-        effective_system = opt_report.optimized_system_prompt
-        if opt_report.optimized_rag_chunks:
-            rag_text = "\n\n".join(
-                f"[{c.get('source', c.get('doc_id', 'doc'))}]\n{c.get('content', '')}"
-                for c in opt_report.optimized_rag_chunks
-            )
-            effective_system = f"{effective_system}\n\nAUTHORIZED CONTEXT:\n{rag_text}".strip()
+        # Auto-apply default grounded RAG template if configured and none specified
+        if (
+            selected_template is None
+            and opt_report.optimized_rag_chunks
+            and quality_policy.get("auto_apply_rag_template", False)
+        ):
+            auto_id = str(quality_policy.get("default_rag_template_id", "enterprise_rag_grounded_v1"))
+            cand_tpl = self.store.get_prompt_template(auto_id)
+            if cand_tpl and cand_tpl.get("status") == "active":
+                selected_template = cand_tpl
+
+        # Render versioned Prompt Template + numbered [1]..[K] Source Evidence Cards
+        rendered_ctx = render_prompt_template(
+            template=selected_template,
+            base_system_prompt=opt_report.optimized_system_prompt,
+            rag_chunks=opt_report.optimized_rag_chunks,
+            variables=template_vars,
+            require_citations=bool(require_citations),
+            response_schema=response_schema,
+        )
+        effective_system = rendered_ctx["effective_system_prompt"]
+        source_manifest = rendered_ctx["source_manifest"]
+        effective_schema = rendered_ctx["output_schema"]
+        last_user_query = next((m["content"] for m in reversed(opt_report.optimized_messages) if m["role"] == "user"), "")
+        extra_repair_tokens_p = 0
+        extra_repair_tokens_c = 0
+        extra_repair_cost_info: Optional[Dict[str, float]] = None
 
         if cache_hit:
             answer = cache_hit["response_text"]
@@ -350,6 +466,18 @@ class GatewayPipeline:
                 "fallback_attempts": [],
                 "ensemble": None,
             }
+            quality_gate_res = self.quality_gate.evaluate_and_enforce(
+                answer=answer,
+                query=last_user_query,
+                source_manifest=source_manifest,
+                rag_chunks=opt_report.optimized_rag_chunks,
+                policy=quality_policy,
+                mode_override=quality_mode,
+                require_citations=bool(require_citations),
+                response_schema=effective_schema,
+                can_repair=False,
+            )
+            answer = quality_gate_res["answer"]
             quality_score = self.monitor.evaluate_response_quality(answer, opt_report.optimized_rag_chunks)
         else:
             if (
@@ -412,6 +540,7 @@ class GatewayPipeline:
                     if st not in out_statutes:
                         out_statutes.append(st)
                 out_details = out_law.details + out_threat.block_reasons
+                out_reason = f"Model output suppressed: {'; '.join(out_details)}"
                 out_bundle = {
                     "version": out_threat.bundle_version,
                     "sha256": out_threat.bundle_sha256,
@@ -437,13 +566,27 @@ class GatewayPipeline:
                     retention_days=retention_days,
                     metadata=out_threat.audit_metadata(),
                 )
+                rem = self.remediation.handle_violation(
+                    event=evt,
+                    action="BLOCKED_OUTPUT_COMPLIANCE",
+                    statutes=out_statutes,
+                    reason=out_reason,
+                    user_id=user_id,
+                    ou_id=ou_id,
+                    key_id=ctx.key_id,
+                    key_prefix=ctx.key_prefix,
+                    endpoint=endpoint,
+                    pii_summary=pii_findings_summary,
+                    metadata=out_threat.audit_metadata(),
+                )
                 return self._blocked_response(
                     event=evt,
-                    reason=f"Model output suppressed: {'; '.join(out_details)}",
+                    reason=out_reason,
                     statutes=out_statutes,
                     pii_summary=pii_findings_summary,
                     warnings=all_warnings,
                     policy_bundle=out_bundle,
+                    remediation=rem,
                 )
 
             answer = prov_res.answer
@@ -457,12 +600,85 @@ class GatewayPipeline:
             p_toks = prov_res.prompt_tokens
             c_toks = prov_res.completion_tokens
 
-            # Store in ACL-scoped semantic cache only for clean non-degraded deterministic responses
+            # 8B. Pre-Client Response Quality Gate (Citations, Grounding, Numeric Fidelity, Schema & 1x Auto-Repair)
+            def _attempt_repair(repair_instruction: str) -> Optional[str]:
+                nonlocal extra_repair_tokens_p, extra_repair_tokens_c, extra_repair_cost_info
+                try:
+                    rep_msgs = list(opt_report.optimized_messages) + [
+                        {"role": "assistant", "content": answer},
+                        {"role": "user", "content": repair_instruction},
+                    ]
+                    rep_res = route_and_invoke(
+                        messages=rep_msgs,
+                        system_prompt=effective_system,
+                        requested_model=model_used,
+                        requires_thailand_residency=requires_th,
+                        classification=classification,
+                        temperature=0.0,
+                        max_tokens=max_tokens,
+                        prompt_cache_checkpoint=False,
+                        recommended_model=model_used,
+                        custom_invoker=self.provider_invoker,
+                        pricing=self.pricing,
+                        task_complexity=opt_report.task_complexity,
+                        allowed_models=ctx.ou.get("allowed_models"),
+                        routing_strategy="single",
+                        resilience_policy=resilience_policy,
+                        circuit_breakers=self.circuit_breakers,
+                        health_adjuster=self.health_adjuster,
+                        rag_chunks=opt_report.optimized_rag_chunks,
+                        monitor=self.monitor,
+                    )
+                    if rep_res.degraded:
+                        return None
+                    # Never bypass outbound security/PII screening on repaired text
+                    rep_law = screen_thai_compliance(rep_res.answer, compliance_policy)
+                    if rep_law.blocked:
+                        return None
+                    if threat_packs_policy.get("enforce_outbound", True):
+                        rep_tp = self.threat_packs.screen(rep_res.answer, threat_packs_policy)
+                        if rep_tp.blocked:
+                            return None
+                    rep_text = rep_res.answer
+                    if pii_policy.get("scan_output", True):
+                        rep_text = scan_and_protect_pii(rep_text, pii_policy, custom_pii).transformed_text
+                    extra_repair_tokens_p += int(rep_res.prompt_tokens)
+                    extra_repair_tokens_c += int(rep_res.completion_tokens)
+                    extra_repair_cost_info = self.broker.record_usage(
+                        ctx=ctx,
+                        provider=rep_res.provider,
+                        model=rep_res.model,
+                        prompt_tokens=int(rep_res.prompt_tokens),
+                        completion_tokens=int(rep_res.completion_tokens),
+                        tokens_saved=0,
+                        cache_hit=False,
+                    )
+                    return rep_text
+                except Exception:
+                    return None
+
+            quality_gate_res = self.quality_gate.evaluate_and_enforce(
+                answer=answer,
+                query=last_user_query,
+                source_manifest=source_manifest,
+                rag_chunks=opt_report.optimized_rag_chunks,
+                policy=quality_policy,
+                mode_override=quality_mode,
+                require_citations=bool(require_citations),
+                response_schema=effective_schema,
+                can_repair=(not prov_res.degraded and "budget" not in " ".join(quota_res.warnings).lower()),
+                repair_fn=_attempt_repair,
+            )
+            answer = quality_gate_res["answer"]
+            if quality_gate_res["verdict"] in ("FALLBACK_GROUNDED", "ABSTAINED", "REPAIRED"):
+                all_warnings.append(f"QUALITY_GATE:{quality_gate_res['verdict']}")
+
+            # Store in ACL-scoped semantic cache only for clean non-degraded deterministic passing responses
             last_sanitized_user = next((m["content"] for m in reversed(opt_report.optimized_messages) if m["role"] == "user"), "")
             if (
                 not prov_res.degraded
                 and optimizer_policy.get("semantic_cache_enabled", True)
-                and cache_control != "no-cache"
+                and effective_cache_control != "no-cache"
                 and temperature <= float(optimizer_policy.get("max_temperature_for_cache", 0.3))
                 and len(opt_report.optimized_messages) <= 2
                 and last_sanitized_user
@@ -556,6 +772,12 @@ class GatewayPipeline:
                 "ensemble": prov_res.ensemble_report,
             }
 
+        p_toks += extra_repair_tokens_p
+        c_toks += extra_repair_tokens_c
+        if extra_repair_cost_info:
+            cost_info["cost_usd"] = round(cost_info["cost_usd"] + extra_repair_cost_info["cost_usd"], 8)
+            cost_info["cost_thb"] = round(cost_info["cost_thb"] + extra_repair_cost_info["cost_thb"], 6)
+
         fallback_used = any(a.get("status") != "ok" for a in resilience_info.get("fallback_attempts", []))
         ens_rep = resilience_info.get("ensemble")
         self.monitor.record_request_outcome(
@@ -571,6 +793,11 @@ class GatewayPipeline:
             ensemble_agreement=ens_rep.get("agreement_score") if ens_rep else None,
             quality_score=quality_score,
         )
+        self.monitor.record_quality_outcome(
+            verdict=str(quality_gate_res["verdict"]),
+            groundedness_score=float(quality_gate_res["groundedness_score"]),
+            invalid_citations_count=len(quality_gate_res.get("invalid_citations") or []),
+        )
 
         # Log CCA Section 26 hash-chained traffic record
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
@@ -579,8 +806,38 @@ class GatewayPipeline:
         if resilience_info["degraded"] and "RESILIENCE_DEGRADED_CONTINUITY" not in statutes_triggered:
             statutes_triggered.append("RESILIENCE_DEGRADED_CONTINUITY")
 
+        quality_telemetry = {
+            "verdict": quality_gate_res["verdict"],
+            "mode": quality_gate_res["mode"],
+            "groundedness_score": quality_gate_res["groundedness_score"],
+            "citation_coverage": quality_gate_res["citation_coverage"],
+            "numeric_fidelity": quality_gate_res["numeric_fidelity"],
+            "invalid_citations": quality_gate_res["invalid_citations"],
+            "unsupported_claims": quality_gate_res["unsupported_claims"],
+            "unverified_numbers": quality_gate_res["unverified_numbers"],
+            "schema_valid": quality_gate_res["schema_valid"],
+            "missing_schema_keys": quality_gate_res["missing_schema_keys"],
+            "repair_attempts": quality_gate_res["repair_attempts"],
+            "template_id": rendered_ctx["template_id"],
+            "template_version": rendered_ctx["template_version"],
+            "template_sha256": rendered_ctx["template_sha256"],
+            "citations": quality_gate_res["citations"],
+        }
+
         evt_metadata = threat_res.audit_metadata()
         evt_metadata["resilience"] = resilience_info
+        evt_metadata["quality"] = {
+            "verdict": quality_telemetry["verdict"],
+            "mode": quality_telemetry["mode"],
+            "groundedness_score": quality_telemetry["groundedness_score"],
+            "citation_coverage": quality_telemetry["citation_coverage"],
+            "numeric_fidelity": quality_telemetry["numeric_fidelity"],
+            "invalid_citations_count": len(quality_telemetry["invalid_citations"]),
+            "repair_attempts": quality_telemetry["repair_attempts"],
+            "template_id": quality_telemetry["template_id"],
+            "template_sha256": quality_telemetry["template_sha256"],
+            "citations_count": len(quality_telemetry["citations"]),
+        }
 
         evt = self.audit.log_event(
             user_id=user_id,
@@ -625,6 +882,7 @@ class GatewayPipeline:
                 "warnings": all_warnings,
                 "policy_bundle": policy_bundle_info,
                 "resilience": resilience_info,
+                "quality": quality_telemetry,
                 "observability": {
                     "quality_score": quality_score,
                     "active_alarms_count": len(active_alarms),
@@ -658,7 +916,28 @@ class GatewayPipeline:
         pii_summary: Optional[List[Dict[str, Any]]] = None,
         warnings: Optional[List[str]] = None,
         policy_bundle: Optional[Dict[str, Any]] = None,
+        remediation: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        gov: Dict[str, Any] = {
+            "action": event["action"],
+            "event_id": event["event_id"],
+            "user_id": event["user_id"],
+            "ou_id": event["ou_id"],
+            "provider": event["provider"],
+            "residency": "AWS Thailand In-VPC (Blocked Pre-Egress)",
+            "pii_findings": pii_summary or [],
+            "statutes_triggered": statutes,
+            "warnings": warnings or [],
+            "reason": reason,
+            "policy_bundle": policy_bundle or {},
+            "audit_chain": {
+                "record_hash": event["record_hash"],
+                "retention_until": event["retention_until"],
+            },
+            "latency_ms": event["latency_ms"],
+        }
+        if remediation is not None:
+            gov["remediation"] = remediation
         return {
             "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
             "object": "chat.completion",
@@ -674,24 +953,7 @@ class GatewayPipeline:
                 }
             ],
             "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-            "governance": {
-                "action": event["action"],
-                "event_id": event["event_id"],
-                "user_id": event["user_id"],
-                "ou_id": event["ou_id"],
-                "provider": event["provider"],
-                "residency": "AWS Thailand In-VPC (Blocked Pre-Egress)",
-                "pii_findings": pii_summary or [],
-                "statutes_triggered": statutes,
-                "warnings": warnings or [],
-                "reason": reason,
-                "policy_bundle": policy_bundle or {},
-                "audit_chain": {
-                    "record_hash": event["record_hash"],
-                    "retention_until": event["retention_until"],
-                },
-                "latency_ms": event["latency_ms"],
-            },
+            "governance": gov,
         }
 
     def authorize_mcp_tool(
@@ -706,7 +968,10 @@ class GatewayPipeline:
         endpoint: str = "/v1/mcp/authorize",
     ) -> Dict[str, Any]:
         """Authenticate virtual key and evaluate MCP tool policy (RBAC, DLP/injection, HITL)."""
-        ctx: Optional[AuthContext] = self.broker.authenticate_key(authorization_header)
+        try:
+            ctx: Optional[AuthContext] = self.broker.authenticate_key(authorization_header)
+        except KeySuspendedError as exc:
+            raise GatewayPipelineError(403, str(exc))
         if not ctx:
             raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
         decision = self.mcp_guard.authorize_tool_call(
@@ -735,7 +1000,10 @@ class GatewayPipeline:
         endpoint: str = "/v1/mcp/tools/call",
     ) -> Dict[str, Any]:
         """Authorize, execute (when allowed), inspect output, and SHA-256 log an MCP tool invocation."""
-        ctx: Optional[AuthContext] = self.broker.authenticate_key(authorization_header)
+        try:
+            ctx: Optional[AuthContext] = self.broker.authenticate_key(authorization_header)
+        except KeySuspendedError as exc:
+            raise GatewayPipelineError(403, str(exc))
         if not ctx:
             raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
 
@@ -808,5 +1076,6 @@ class GatewayPipeline:
             "statutes_triggered": resp_insp.statutes_triggered,
             "pii_findings": resp_insp.pii_findings,
             "audit_event_id": resp_insp.audit_event.get("event_id") if resp_insp.audit_event else None,
+            "remediation": resp_insp.remediation,
         }
         return payload

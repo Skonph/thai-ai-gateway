@@ -1,0 +1,211 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Overall Compliance Readiness Score (%)",
+      "type": "gauge",
+      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "orange", "value": 70 },
+              { "color": "green", "value": 95 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "thai_ai_gateway_compliance_score_pct{framework=\"ALL\"}",
+          "legendFormat": "Overall",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "CCA Sec. 26 SHA-256 Chain Integrity",
+      "type": "stat",
+      "gridPos": { "h": 7, "w": 6, "x": 6, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "BROKEN", "color": "red" }, "1": { "text": "VALID", "color": "green" } } }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "thai_ai_gateway_audit_chain_valid",
+          "legendFormat": "Audit Chain",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Open Policy Violations by Severity",
+      "type": "stat",
+      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 5 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "thai_ai_gateway_open_policy_violations",
+          "legendFormat": "{{severity}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Overdue SLA / Legal Holds / Takedowns",
+      "type": "stat",
+      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 0 },
+      "targets": [
+        { "expr": "thai_ai_gateway_overdue_sla_violations", "legendFormat": "Overdue SLA", "refId": "A" },
+        { "expr": "thai_ai_gateway_active_legal_holds", "legendFormat": "Legal Holds", "refId": "B" },
+        { "expr": "thai_ai_gateway_active_takedowns", "legendFormat": "Active Takedowns", "refId": "C" }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Regulatory Framework Compliance Readiness (%)",
+      "type": "bargauge",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 7 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "orange", "value": 70 },
+              { "color": "green", "value": 95 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "thai_ai_gateway_compliance_score_pct{framework!=\"ALL\"}",
+          "legendFormat": "{{framework}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Policy Violations & Automated Remediation Rate",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 7 },
+      "targets": [
+        {
+          "expr": "sum by (severity) (rate(thai_ai_gateway_policy_violations_total[5m]))",
+          "legendFormat": "Violations ({{severity}})",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (action_type) (rate(thai_ai_gateway_policy_remediations_total[5m]))",
+          "legendFormat": "Remediation ({{action_type}})",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Pre-Client Response Groundedness & Quality Gate Verdicts",
+      "type": "timeseries",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 15 },
+      "targets": [
+        {
+          "expr": "thai_ai_gateway_response_groundedness_avg",
+          "legendFormat": "Avg Groundedness Score",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (verdict) (rate(thai_ai_gateway_quality_gate_outcomes_total[5m]))",
+          "legendFormat": "Verdict: {{verdict}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Hallucinated Citations Caught & Resilience Fallbacks",
+      "type": "timeseries",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 15 },
+      "targets": [
+        {
+          "expr": "increase(thai_ai_gateway_citation_violations_total[15m])",
+          "legendFormat": "Fabricated Citations Caught",
+          "refId": "A"
+        },
+        {
+          "expr": "increase(thai_ai_gateway_fallback_total[15m])",
+          "legendFormat": "Model Failovers",
+          "refId": "B"
+        },
+        {
+          "expr": "thai_ai_gateway_active_alarms",
+          "legendFormat": "Active Degradation Alarms",
+          "refId": "C"
+        }
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "style": "dark",
+  "tags": ["thai-ai-gateway", "pdpa", "cca-2560", "compliance", "response-quality"],
+  "templating": { "list": [] },
+  "time": { "from": "now-6h", "to": "now" },
+  "timezone": "Asia/Bangkok",
+  "title": "Thai AI Gateway — Enterprise Compliance, Remediation & Quality Dashboard",
+  "uid": "thai-ai-gateway-compliance",
+  "version": 1
+}

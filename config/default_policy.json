@@ -213,5 +213,75 @@
       "demotion_ttl_seconds": 300,
       "downgrade_ensemble_on_cost_alarm": true
     }
+  },
+  "remediation_policy": {
+    "enabled": true,
+    "record_violations": true,
+    "record_quota_violations": false,
+    "strike_window_minutes": 60,
+    "sla_hours_by_severity": {
+      "critical": 4,
+      "high": 24,
+      "medium": 72,
+      "low": 168
+    },
+    "playbooks": {
+      "auto_legal_hold_critical": {
+        "mode": "enforce",
+        "severities": ["critical"],
+        "hold_days": 730
+      },
+      "auto_quarantine_rag_chunk": {
+        "mode": "enforce",
+        "statutes": [
+          "CCA_2560_SEC_15_TAKEDOWN",
+          "PROMPT_INJECTION",
+          "THAI_PDPA_PII_POLICY",
+          "FRONTIER_CBRN_BIO_POLICY",
+          "OFFENSIVE_CRYPTO_PQC_HNDL_POLICY"
+        ]
+      },
+      "auto_suspend_key_repeat_offender": {
+        "mode": "shadow",
+        "severities": ["critical", "high"],
+        "min_strikes": 3,
+        "suspend_minutes": 30
+      },
+      "auto_throttle_user_rpm": {
+        "mode": "shadow",
+        "severities": ["critical", "high"],
+        "min_strikes": 2,
+        "reduced_rpm_limit": 5
+      },
+      "auto_dispatch_webhooks": {
+        "mode": "enforce",
+        "severities": ["critical", "high"],
+        "max_retries": 3,
+        "backoff_base_seconds": 0.25
+      }
+    }
+  },
+  "compliance_reporting_policy": {
+    "default_lookback_days": 30,
+    "max_evidence_records": 500,
+    "include_raw_evidence_default": true,
+    "include_eval_summary_default": true,
+    "s3_archive_prefix": "compliance-reports/"
+  },
+  "quality_policy": {
+    "enabled": true,
+    "default_mode": "enforce",
+    "auto_apply_rag_template": false,
+    "default_rag_template_id": "enterprise_rag_grounded_v1",
+    "min_groundedness_score": 0.65,
+    "min_citation_coverage": 0.50,
+    "min_numeric_fidelity": 0.80,
+    "check_numeric_fidelity": true,
+    "strip_invalid_citations": true,
+    "auto_attribute_citations": true,
+    "append_verified_sources_footer": false,
+    "auto_repair_on_fail": true,
+    "max_repair_attempts": 1,
+    "fallback_strategy": "extractive_cited"
   }
 }

@@ -59,9 +59,10 @@ class McpPolicyDecision:
     pii_findings: List[Dict[str, Any]] = field(default_factory=list)
     audit_event: Dict[str, Any] = field(default_factory=dict)
     latency_ms: float = 0.0
+    remediation: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "decision": self.decision,
             "allowed": self.allowed,
             "server_name": self.server_name,
@@ -83,6 +84,9 @@ class McpPolicyDecision:
             },
             "latency_ms": self.latency_ms,
         }
+        if self.remediation is not None:
+            out["remediation"] = self.remediation
+        return out
 
 
 @dataclass
@@ -93,6 +97,7 @@ class McpResponseInspectionResult:
     statutes_triggered: List[str] = field(default_factory=list)
     pii_findings: List[Dict[str, Any]] = field(default_factory=list)
     audit_event: Optional[Dict[str, Any]] = None
+    remediation: Optional[Dict[str, Any]] = None
 
 
 def _inspect_json_payload(
@@ -205,9 +210,11 @@ class McpToolGuard:
         store: SqliteGatewayStore,
         audit: TrafficAuditLogger,
         threat_packs: Optional[ThreatPackRegistry] = None,
+        remediation: Optional[Any] = None,
     ):
         self.store = store
         self.audit = audit
+        self.remediation = remediation
         if threat_packs is not None:
             self.threat_packs = threat_packs
         else:
@@ -339,6 +346,21 @@ class McpToolGuard:
                 latency_ms=latency_ms,
                 retention_days=retention_days,
             )
+            rem_info: Optional[Dict[str, Any]] = None
+            if decision == "deny" and self.remediation is not None:
+                rem_info = self.remediation.handle_violation(
+                    event=evt,
+                    action="MCP_DENY",
+                    statutes=statutes,
+                    reason=reason,
+                    user_id=ctx.user["user_id"],
+                    ou_id=ctx.ou["ou_id"],
+                    key_id=ctx.key_id,
+                    key_prefix=ctx.key_prefix,
+                    endpoint=endpoint,
+                    pii_summary=insp.pii_findings,
+                    metadata={"server_name": server_name, "tool_name": tool_name, "risk_tier": risk_tier},
+                )
             return McpPolicyDecision(
                 decision=decision,
                 allowed=allowed,
@@ -356,6 +378,7 @@ class McpToolGuard:
                 pii_findings=insp.pii_findings,
                 audit_event=evt,
                 latency_ms=latency_ms,
+                remediation=rem_info,
             )
 
         if not mcp_policy.get("enabled", True):
@@ -618,6 +641,21 @@ class McpToolGuard:
                 latency_ms=0.0,
                 retention_days=retention_days,
             )
+            rem_info: Optional[Dict[str, Any]] = None
+            if self.remediation is not None:
+                rem_info = self.remediation.handle_violation(
+                    event=evt,
+                    action="MCP_RESPONSE_BLOCKED",
+                    statutes=statutes,
+                    reason=reason,
+                    user_id=ctx.user["user_id"],
+                    ou_id=ctx.ou["ou_id"],
+                    key_id=ctx.key_id,
+                    key_prefix=ctx.key_prefix,
+                    endpoint=endpoint,
+                    pii_summary=insp.pii_findings,
+                    metadata={"server_name": server_name, "tool_name": tool_name, "risk_tier": risk_tier},
+                )
             return McpResponseInspectionResult(
                 blocked=True,
                 sanitized_output={
@@ -629,6 +667,7 @@ class McpToolGuard:
                 statutes_triggered=statutes,
                 pii_findings=insp.pii_findings,
                 audit_event=evt,
+                remediation=rem_info,
             )
 
         return McpResponseInspectionResult(

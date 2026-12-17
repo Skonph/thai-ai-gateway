@@ -6,10 +6,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
+from ..compliance.remediation import VALID_CONNECTOR_TYPES
+from ..compliance.reporting import ComplianceReportGenerator
 from ..pipeline import GatewayPipeline
+from ..quality.prompt_templates import render_prompt_template
 from ..security.threat_pack_engine import ThreatPackError, VALID_PACK_MODES
 
 
@@ -107,6 +110,69 @@ class EvalRunRequestIn(BaseModel):
     max_false_positive_rate: float = 0.05
     min_acl_isolation_rate: float = 1.0
     min_overall_pass_rate: float = 0.95
+
+
+class ComplianceReportGenerateIn(BaseModel):
+    framework: str = "ALL"
+    start_utc: Optional[str] = None
+    end_utc: Optional[str] = None
+    ou_id: Optional[str] = None
+    user_id: Optional[str] = None
+    statute: Optional[str] = None
+    include_raw_evidence: Optional[bool] = None
+    include_eval_summary: Optional[bool] = None
+    generated_by: str = "compliance-officer"
+    max_evidence_records: Optional[int] = None
+
+
+class ViolationTransitionIn(BaseModel):
+    status: str  # open | acknowledged | remediating | resolved | dismissed
+    actor: str = "compliance-admin"
+    note: str = ""
+    assigned_to: Optional[str] = None
+    external_ticket_ref: Optional[str] = None
+    unsuspend_key: bool = False
+
+
+class RemediationExecuteIn(BaseModel):
+    action_type: str  # apply_legal_hold | suspend_virtual_key | unsuspend_virtual_key | revoke_virtual_key | quarantine_rag_source | dispatch_workflow_webhook
+    actor: str = "compliance-admin"
+    params: Dict[str, Any] = Field(default_factory=dict)
+    sync_dispatch: bool = True
+
+
+class RemediationConnectorIn(BaseModel):
+    name: str
+    connector_type: str = "generic_webhook"  # generic_webhook | slack | jira | servicenow | aws_eventbridge | line_messaging_api
+    endpoint_url: str = ""
+    enabled: bool = True
+    dry_run: bool = True
+    severities: List[str] = Field(default_factory=lambda: ["critical", "high"])
+    categories: List[str] = Field(default_factory=lambda: ["*"])
+    signing_secret: str = ""
+    auth_headers: Dict[str, str] = Field(default_factory=dict)
+    config: Dict[str, Any] = Field(default_factory=dict)
+
+
+class PromptTemplateIn(BaseModel):
+    template_id: str
+    name: str
+    system_template: str
+    version: str = "1.0.0"
+    use_case: str = "rag_qa"
+    ou_scope: str = "*"
+    grounding_instructions: str = ""
+    citation_format: str = "[N]"
+    output_schema: Dict[str, Any] = Field(default_factory=dict)
+    default_temperature: Optional[float] = 0.1
+    status: str = "active"
+
+
+class PromptTemplateRenderIn(BaseModel):
+    base_system_prompt: str = ""
+    variables: Dict[str, Any] = Field(default_factory=dict)
+    rag_chunks: List[Dict[str, Any]] = Field(default_factory=list)
+    require_citations: bool = True
 
 
 def create_admin_router(pipeline: GatewayPipeline) -> APIRouter:
@@ -383,5 +449,204 @@ def create_admin_router(pipeline: GatewayPipeline) -> APIRouter:
     @router.put("/policy/observability")
     def update_observability_policy(body: Dict[str, Any]) -> Dict[str, Any]:
         return pipeline.store.set_policy("observability_policy", body)
+
+    # --- Compliance Reports & Signed Evidence Bundles ---
+    @router.post("/compliance/reports")
+    def generate_compliance_report(body: Optional[ComplianceReportGenerateIn] = None) -> Dict[str, Any]:
+        req = body or ComplianceReportGenerateIn()
+        try:
+            return pipeline.compliance_reports.generate_report(**req.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.get("/compliance/reports")
+    def list_compliance_reports(framework: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
+        return {"reports": pipeline.store.list_compliance_reports(framework=framework, limit=limit)}
+
+    @router.get("/compliance/reports/{report_id}")
+    def get_compliance_report(report_id: str) -> Dict[str, Any]:
+        rec = pipeline.store.get_compliance_report(report_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail=f"Unknown report_id '{report_id}'")
+        return rec["report"]
+
+    @router.get("/compliance/reports/{report_id}/verify")
+    def verify_compliance_report(report_id: str) -> Dict[str, Any]:
+        rec = pipeline.store.get_compliance_report(report_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail=f"Unknown report_id '{report_id}'")
+        return pipeline.compliance_reports.verify_report(report_id)
+
+    @router.get("/compliance/reports/{report_id}/export")
+    def export_compliance_report(report_id: str, format: str = "json") -> Response:
+        rec = pipeline.store.get_compliance_report(report_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail=f"Unknown report_id '{report_id}'")
+        report = rec["report"]
+        fmt = format.strip().lower()
+        if fmt == "json":
+            content = ComplianceReportGenerator.render_json(report)
+            media = "application/json; charset=utf-8"
+            ext = "json"
+        elif fmt in ("md", "markdown"):
+            content = ComplianceReportGenerator.render_markdown(report)
+            media = "text/markdown; charset=utf-8"
+            ext = "md"
+        elif fmt == "csv":
+            content = ComplianceReportGenerator.render_csv(report)
+            media = "text/csv; charset=utf-8"
+            ext = "csv"
+        elif fmt == "html":
+            content = ComplianceReportGenerator.render_html(report)
+            media = "text/html; charset=utf-8"
+            ext = "html"
+        else:
+            raise HTTPException(status_code=400, detail="format must be one of: json, md, csv, html")
+        return Response(
+            content=content,
+            media_type=media,
+            headers={"Content-Disposition": f'attachment; filename="compliance-report-{report_id}.{ext}"'},
+        )
+
+    # --- Policy-Violation Remediation Workflows & Connectors ---
+    @router.get("/policy/remediation")
+    def get_remediation_policy() -> Dict[str, Any]:
+        return pipeline.store.get_policy("remediation_policy")
+
+    @router.put("/policy/remediation")
+    def update_remediation_policy(body: Dict[str, Any]) -> Dict[str, Any]:
+        return pipeline.store.set_policy("remediation_policy", body)
+
+    @router.get("/remediation/violations")
+    def list_policy_violations(
+        status: Optional[str] = None,
+        severity: Optional[str] = None,
+        category: Optional[str] = None,
+        ou_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        limit: int = 100,
+    ) -> Dict[str, Any]:
+        return {
+            "violations": pipeline.store.list_policy_violations(
+                status=status,
+                severity=severity,
+                category=category,
+                ou_id=ou_id,
+                user_id=user_id,
+                limit=limit,
+            )
+        }
+
+    @router.get("/remediation/violations/{violation_id}")
+    def get_policy_violation_detail(violation_id: str) -> Dict[str, Any]:
+        v = pipeline.store.get_policy_violation(violation_id)
+        if not v:
+            raise HTTPException(status_code=404, detail=f"Unknown violation_id '{violation_id}'")
+        execs = pipeline.store.list_remediation_executions(violation_id=violation_id, limit=100)
+        return {"violation": v, "executions": execs}
+
+    @router.post("/remediation/violations/{violation_id}/transition")
+    def transition_policy_violation(violation_id: str, body: ViolationTransitionIn) -> Dict[str, Any]:
+        try:
+            updated = pipeline.remediation.transition_violation(
+                violation_id=violation_id,
+                status=body.status,
+                actor=body.actor,
+                note=body.note,
+                assigned_to=body.assigned_to,
+                external_ticket_ref=body.external_ticket_ref,
+                unsuspend_key=body.unsuspend_key,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"Unknown violation_id '{violation_id}'")
+        return updated
+
+    @router.post("/remediation/violations/{violation_id}/execute")
+    def execute_manual_remediation(violation_id: str, body: RemediationExecuteIn) -> Dict[str, Any]:
+        try:
+            return pipeline.remediation.execute_manual_action(
+                violation_id=violation_id,
+                action_type=body.action_type,
+                actor=body.actor,
+                params=body.params,
+                sync_dispatch=body.sync_dispatch,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.get("/remediation/connectors")
+    def list_remediation_connectors() -> Dict[str, Any]:
+        return {"connectors": pipeline.store.list_remediation_connectors(include_secrets=False)}
+
+    @router.post("/remediation/connectors")
+    def create_remediation_connector(body: RemediationConnectorIn) -> Dict[str, Any]:
+        ctype = body.connector_type.strip().lower()
+        if ctype not in VALID_CONNECTOR_TYPES:
+            raise HTTPException(status_code=400, detail=f"connector_type must be one of {VALID_CONNECTOR_TYPES}")
+        payload = body.model_dump()
+        payload["connector_type"] = ctype
+        return pipeline.store.create_remediation_connector(**payload)
+
+    @router.delete("/remediation/connectors/{connector_id}")
+    def delete_remediation_connector(connector_id: str) -> Dict[str, bool]:
+        return {"deleted": pipeline.store.delete_remediation_connector(connector_id)}
+
+    @router.post("/remediation/connectors/{connector_id}/test")
+    def test_remediation_connector(connector_id: str) -> Dict[str, Any]:
+        try:
+            return pipeline.remediation.test_connector(connector_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @router.post("/keys/{key_id}/unsuspend")
+    def unsuspend_key(key_id: str) -> Dict[str, Any]:
+        ok = pipeline.broker.unsuspend_key(key_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"Unknown key_id '{key_id}'")
+        return {"unsuspended": True, "key_id": key_id}
+
+    # --- Live Compliance & Quality Dashboard ---
+    @router.get("/compliance/dashboard")
+    def get_compliance_dashboard(days: int = 30, ou_id: Optional[str] = None) -> Dict[str, Any]:
+        return pipeline.compliance_reports.get_dashboard_snapshot(days=days, ou_id=ou_id)
+
+    # --- Versioned Prompt Template Registry & Quality Policy ---
+    @router.get("/prompt-templates")
+    def list_prompt_templates(status: Optional[str] = None, ou_scope: Optional[str] = None) -> Dict[str, Any]:
+        return {"templates": pipeline.store.list_prompt_templates(status=status, ou_scope=ou_scope)}
+
+    @router.post("/prompt-templates")
+    def upsert_prompt_template(body: PromptTemplateIn) -> Dict[str, Any]:
+        return pipeline.store.upsert_prompt_template(**body.model_dump())
+
+    @router.delete("/prompt-templates/{template_id}")
+    def delete_prompt_template(template_id: str) -> Dict[str, bool]:
+        return {"deleted": pipeline.store.delete_prompt_template(template_id)}
+
+    @router.post("/prompt-templates/{template_id}/render")
+    def preview_prompt_template(template_id: str, body: Optional[PromptTemplateRenderIn] = None) -> Dict[str, Any]:
+        tpl = pipeline.store.get_prompt_template(template_id)
+        if not tpl:
+            raise HTTPException(status_code=404, detail=f"Unknown template_id '{template_id}'")
+        req = body or PromptTemplateRenderIn()
+        return render_prompt_template(
+            template=tpl,
+            base_system_prompt=req.base_system_prompt,
+            rag_chunks=req.rag_chunks,
+            variables=req.variables,
+            require_citations=req.require_citations,
+        )
+
+    @router.get("/policy/quality")
+    def get_quality_policy() -> Dict[str, Any]:
+        return pipeline.store.get_policy("quality_policy")
+
+    @router.put("/policy/quality")
+    def update_quality_policy(body: Dict[str, Any]) -> Dict[str, Any]:
+        return pipeline.store.set_policy("quality_policy", body)
 
     return router

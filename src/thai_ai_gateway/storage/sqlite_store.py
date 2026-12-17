@@ -81,7 +81,9 @@ class SqliteGatewayStore:
                 label TEXT NOT NULL,
                 active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
-                revoked_at TEXT
+                revoked_at TEXT,
+                suspended_until TEXT,
+                suspension_reason TEXT
             );
 
             CREATE TABLE IF NOT EXISTS policy_config (
@@ -209,15 +211,118 @@ class SqliteGatewayStore:
                 detail_json TEXT NOT NULL DEFAULT '{}'
             );
             CREATE INDEX IF NOT EXISTS idx_obs_alarms_status ON observability_alarms(status, created_at);
+
+            CREATE TABLE IF NOT EXISTS policy_violations (
+                violation_id TEXT PRIMARY KEY,
+                event_id TEXT NOT NULL,
+                record_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                category TEXT NOT NULL,
+                action TEXT NOT NULL,
+                statutes_json TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                ou_id TEXT NOT NULL,
+                key_id TEXT NOT NULL DEFAULT '',
+                key_prefix TEXT NOT NULL DEFAULT '',
+                endpoint TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                strike_count INTEGER NOT NULL DEFAULT 1,
+                assigned_to TEXT,
+                sla_due_at TEXT NOT NULL,
+                resolved_by TEXT,
+                resolved_at TEXT,
+                resolution_note TEXT,
+                external_ticket_ref TEXT,
+                metadata_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS idx_violations_status_sev ON policy_violations(status, severity, created_at);
+            CREATE INDEX IF NOT EXISTS idx_violations_user_time ON policy_violations(user_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS remediation_executions (
+                execution_id TEXT PRIMARY KEY,
+                violation_id TEXT NOT NULL REFERENCES policy_violations(violation_id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL,
+                action_type TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                status TEXT NOT NULL,
+                connector_id TEXT,
+                target_ref TEXT NOT NULL DEFAULT '',
+                attempts INTEGER NOT NULL DEFAULT 1,
+                http_status INTEGER,
+                external_ref TEXT,
+                detail_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS idx_rem_exec_violation ON remediation_executions(violation_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS remediation_connectors (
+                connector_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                connector_type TEXT NOT NULL,
+                endpoint_url TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                dry_run INTEGER NOT NULL DEFAULT 1,
+                severities_json TEXT NOT NULL,
+                categories_json TEXT NOT NULL,
+                signing_secret TEXT NOT NULL DEFAULT '',
+                auth_headers_json TEXT NOT NULL DEFAULT '{}',
+                config_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS compliance_reports (
+                report_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                generated_by TEXT NOT NULL,
+                framework TEXT NOT NULL,
+                period_start_utc TEXT NOT NULL,
+                period_end_utc TEXT NOT NULL,
+                ou_id TEXT,
+                user_id TEXT,
+                statute TEXT,
+                posture_status TEXT NOT NULL,
+                chain_valid INTEGER NOT NULL,
+                total_events INTEGER NOT NULL,
+                total_violations INTEGER NOT NULL,
+                evidence_sha256 TEXT NOT NULL,
+                signature_hmac_sha256 TEXT,
+                report_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_comp_reports_created ON compliance_reports(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS prompt_templates (
+                template_id TEXT PRIMARY KEY,
+                version TEXT NOT NULL DEFAULT '1.0.0',
+                name TEXT NOT NULL,
+                use_case TEXT NOT NULL,
+                ou_scope TEXT NOT NULL DEFAULT '*',
+                system_template TEXT NOT NULL,
+                grounding_instructions TEXT NOT NULL DEFAULT '',
+                citation_format TEXT NOT NULL DEFAULT '[N]',
+                output_schema_json TEXT NOT NULL DEFAULT '{}',
+                default_temperature REAL,
+                status TEXT NOT NULL DEFAULT 'active',
+                sha256 TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
-        # Forward-migrate existing DBs that predate traffic_logs.metadata_json or mcp_approvals.consumed_at
+        # Forward-migrate existing DBs
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(traffic_logs)").fetchall()}
         if "metadata_json" not in cols:
             self._conn.execute("ALTER TABLE traffic_logs ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'")
         mcp_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(mcp_approvals)").fetchall()}
         if "consumed_at" not in mcp_cols:
             self._conn.execute("ALTER TABLE mcp_approvals ADD COLUMN consumed_at TEXT")
+        vk_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(virtual_keys)").fetchall()}
+        if "suspended_until" not in vk_cols:
+            self._conn.execute("ALTER TABLE virtual_keys ADD COLUMN suspended_until TEXT")
+        if "suspension_reason" not in vk_cols:
+            self._conn.execute("ALTER TABLE virtual_keys ADD COLUMN suspension_reason TEXT")
         self._conn.commit()
 
     def _seed_defaults(self) -> None:
@@ -231,6 +336,9 @@ class SqliteGatewayStore:
             "threat_packs_policy",
             "resilience_policy",
             "observability_policy",
+            "remediation_policy",
+            "compliance_reporting_policy",
+            "quality_policy",
         ):
             existing = self._conn.execute(
                 "SELECT 1 FROM policy_config WHERE policy_key = ?", (key,)
@@ -286,6 +394,86 @@ class SqliteGatewayStore:
                 """,
                 ("key-demo-bob", demo_raw_key[:17], key_hash, "bob@corp.th", "ou-engineering", "Default Demo Key (Bob)", now),
             )
+        # Seed built-in enterprise prompt templates if empty
+        tpl_count = self._conn.execute("SELECT COUNT(*) FROM prompt_templates").fetchone()[0]
+        if tpl_count == 0:
+            builtin_templates = [
+                {
+                    "template_id": "enterprise_rag_grounded_v1",
+                    "version": "1.0.0",
+                    "name": "Enterprise Grounded RAG Q&A",
+                    "use_case": "rag_qa",
+                    "ou_scope": "*",
+                    "system_template": (
+                        "You are a trusted enterprise AI assistant for {{org_name}} answering user questions "
+                        "strictly from verified internal documents for audience={{audience}}."
+                    ),
+                    "grounding_instructions": (
+                        "Answer ONLY using facts explicitly present in the numbered AUTHORIZED SOURCES below. "
+                        "Cite every factual statement inline using [1], [2], etc. Never invent statistics, prices, "
+                        "or IDs not found in the sources. If evidence is insufficient, state so clearly."
+                    ),
+                    "citation_format": "[N]",
+                    "output_schema": {},
+                    "default_temperature": 0.1,
+                    "status": "active",
+                },
+                {
+                    "template_id": "thai_compliance_advisor_v1",
+                    "version": "1.0.0",
+                    "name": "Thai Legal & PDPA Compliance Advisor",
+                    "use_case": "compliance_advisory",
+                    "ou_scope": "*",
+                    "system_template": (
+                        "You are an enterprise governance advisor specializing in Thailand PDPA B.E. 2562 and "
+                        "Computer Crime Act B.E. 2560 for {{department}}."
+                    ),
+                    "grounding_instructions": (
+                        "Respond concisely in the user's language (Thai or English). Cite applicable statutes "
+                        "and reference authorized policy chunks using inline [1], [2] markers. Never speculate "
+                        "beyond provided policy clauses."
+                    ),
+                    "citation_format": "[N]",
+                    "output_schema": {},
+                    "default_temperature": 0.1,
+                    "status": "active",
+                },
+                {
+                    "template_id": "structured_json_analyst_v1",
+                    "version": "1.0.0",
+                    "name": "Structured JSON Evidence Analyst",
+                    "use_case": "structured_extraction",
+                    "ou_scope": "*",
+                    "system_template": "Return ONLY a valid JSON object summarizing authorized evidence for {{task}}.",
+                    "grounding_instructions": (
+                        "Include exact keys 'summary', 'citations', and 'confidence'. Every factual claim in "
+                        "'summary' must cite [1], [2], etc. Do not include markdown fences or fabricated keys."
+                    ),
+                    "citation_format": "[N]",
+                    "output_schema": {"required_keys": ["summary", "citations", "confidence"]},
+                    "default_temperature": 0.0,
+                    "status": "active",
+                },
+                {
+                    "template_id": "concise_bilingual_assistant_v1",
+                    "version": "1.0.0",
+                    "name": "Concise Bilingual Enterprise Assistant",
+                    "use_case": "general_assistant",
+                    "ou_scope": "*",
+                    "system_template": "You are a helpful, accurate enterprise AI assistant for {{org_name}}.",
+                    "grounding_instructions": (
+                        "Provide clear, concise answers in the user's language (Thai or English). If external facts "
+                        "or internal records are missing, state assumptions explicitly."
+                    ),
+                    "citation_format": "[N]",
+                    "output_schema": {},
+                    "default_temperature": 0.2,
+                    "status": "active",
+                },
+            ]
+            for tpl in builtin_templates:
+                self.upsert_prompt_template(**tpl)
+
         self._conn.commit()
 
     # ---------------- Policy Config ----------------
@@ -572,15 +760,49 @@ class SqliteGatewayStore:
     def list_virtual_keys(self) -> List[Dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT key_id, key_prefix, user_id, ou_id, label, active, created_at, revoked_at FROM virtual_keys ORDER BY created_at DESC"
+                """
+                SELECT key_id, key_prefix, user_id, ou_id, label, active, created_at,
+                       revoked_at, suspended_until, suspension_reason
+                FROM virtual_keys ORDER BY created_at DESC
+                """
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_virtual_key(self, key_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT key_id, key_prefix, user_id, ou_id, label, active, created_at,
+                       revoked_at, suspended_until, suspension_reason
+                FROM virtual_keys WHERE key_id = ?
+                """,
+                (key_id,),
+            ).fetchone()
+            return dict(row) if row else None
 
     def revoke_virtual_key(self, key_id: str) -> bool:
         now = _utc_now_iso()
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE virtual_keys SET active = 0, revoked_at = ? WHERE key_id = ?", (now, key_id)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def suspend_virtual_key(self, key_id: str, suspended_until: str, reason: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE virtual_keys SET suspended_until = ?, suspension_reason = ? WHERE key_id = ?",
+                (suspended_until, reason[:500], key_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def unsuspend_virtual_key(self, key_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE virtual_keys SET suspended_until = NULL, suspension_reason = NULL WHERE key_id = ?",
+                (key_id,),
             )
             self._conn.commit()
             return cur.rowcount > 0
@@ -753,15 +975,62 @@ class SqliteGatewayStore:
         order = "ASC" if asc else "DESC"
         with self._lock:
             rows = self._conn.execute(f"SELECT * FROM traffic_logs ORDER BY seq {order} LIMIT ?", (limit,)).fetchall()
-            out = []
-            for r in rows:
-                d = dict(r)
-                d["statutes"] = json.loads(d.pop("statutes_json"))
-                d["pii_summary"] = json.loads(d.pop("pii_summary_json"))
-                raw_meta = d.pop("metadata_json", "{}")
-                d["metadata"] = json.loads(raw_meta) if raw_meta else {}
-                out.append(d)
-            return out
+            return [self._deserialize_traffic_log(r) for r in rows]
+
+    @staticmethod
+    def _deserialize_traffic_log(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["statutes"] = json.loads(d.pop("statutes_json"))
+        d["pii_summary"] = json.loads(d.pop("pii_summary_json"))
+        raw_meta = d.pop("metadata_json", "{}")
+        d["metadata"] = json.loads(raw_meta) if raw_meta else {}
+        return d
+
+    def query_traffic_logs(
+        self,
+        start_utc: Optional[str] = None,
+        end_utc: Optional[str] = None,
+        ou_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        action: Optional[str] = None,
+        statute: Optional[str] = None,
+        legal_hold_only: bool = False,
+        limit: int = 5000,
+        asc: bool = False,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if start_utc:
+            clauses.append("timestamp_utc >= ?")
+            params.append(start_utc)
+        if end_utc:
+            clauses.append("timestamp_utc <= ?")
+            params.append(end_utc)
+        if ou_id:
+            clauses.append("ou_id = ?")
+            params.append(ou_id)
+        if user_id:
+            clauses.append("user_id = ?")
+            params.append(user_id)
+        if action:
+            clauses.append("action = ?")
+            params.append(action)
+        if legal_hold_only:
+            clauses.append("legal_hold = 1")
+
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        order = "ASC" if asc else "DESC"
+        fetch_limit = max(int(limit), 1) if not statute else max(int(limit) * 5, 5000)
+
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM traffic_logs{where_sql} ORDER BY seq {order} LIMIT ?",
+                (*params, fetch_limit),
+            ).fetchall()
+        out = [self._deserialize_traffic_log(r) for r in rows]
+        if statute:
+            out = [r for r in out if statute in (r.get("statutes") or [])][: int(limit)]
+        return out
 
     def set_legal_hold(self, event_id: str, new_retention_until: str, legal_hold: bool = True) -> bool:
         with self._lock:
@@ -1034,3 +1303,576 @@ class SqliteGatewayStore:
                 )
             self._conn.commit()
             return int(cur.rowcount)
+
+    # ------------------------------------------------------------------
+    # Policy Violations, Remediation Workflows & Compliance Reports
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _deserialize_violation(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["statutes"] = json.loads(d.pop("statutes_json", "[]") or "[]")
+        d["metadata"] = json.loads(d.pop("metadata_json", "{}") or "{}")
+        return d
+
+    def create_policy_violation(
+        self,
+        event_id: str,
+        record_hash: str,
+        severity: str,
+        category: str,
+        action: str,
+        statutes: List[str],
+        user_id: str,
+        ou_id: str,
+        key_id: str,
+        key_prefix: str,
+        endpoint: str,
+        reason: str,
+        strike_count: int,
+        sla_due_at: str,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        violation_id = f"vio-{uuid.uuid4().hex[:12]}"
+        now = _utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO policy_violations (
+                    violation_id, event_id, record_hash, created_at, updated_at,
+                    severity, category, action, statutes_json, user_id, ou_id,
+                    key_id, key_prefix, endpoint, reason, status, strike_count,
+                    sla_due_at, metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)
+                """,
+                (
+                    violation_id,
+                    event_id,
+                    record_hash,
+                    now,
+                    now,
+                    severity,
+                    category,
+                    action,
+                    json.dumps(statutes, ensure_ascii=False),
+                    user_id,
+                    ou_id,
+                    key_id,
+                    key_prefix,
+                    endpoint,
+                    reason[:1000],
+                    int(strike_count),
+                    sla_due_at,
+                    json.dumps(metadata or {}, ensure_ascii=False),
+                ),
+            )
+            self._conn.commit()
+        return self.get_policy_violation(violation_id)  # type: ignore
+
+    def get_policy_violation(self, violation_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM policy_violations WHERE violation_id = ?",
+                (violation_id,),
+            ).fetchone()
+            return self._deserialize_violation(row) if row else None
+
+    def list_policy_violations(
+        self,
+        status: Optional[str] = None,
+        severity: Optional[str] = None,
+        category: Optional[str] = None,
+        ou_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        start_utc: Optional[str] = None,
+        end_utc: Optional[str] = None,
+        limit: int = 200,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if severity:
+            clauses.append("severity = ?")
+            params.append(severity)
+        if category:
+            clauses.append("category = ?")
+            params.append(category)
+        if ou_id:
+            clauses.append("ou_id = ?")
+            params.append(ou_id)
+        if user_id:
+            clauses.append("user_id = ?")
+            params.append(user_id)
+        if start_utc:
+            clauses.append("created_at >= ?")
+            params.append(start_utc)
+        if end_utc:
+            clauses.append("created_at <= ?")
+            params.append(end_utc)
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM policy_violations{where_sql} ORDER BY created_at DESC LIMIT ?",
+                (*params, int(limit)),
+            ).fetchall()
+            return [self._deserialize_violation(r) for r in rows]
+
+    def count_recent_violations(
+        self,
+        user_id: str,
+        since_utc: str,
+        severities: Optional[List[str]] = None,
+        key_id: Optional[str] = None,
+    ) -> int:
+        clauses = ["user_id = ?", "created_at >= ?"]
+        params: List[Any] = [user_id, since_utc]
+        if key_id:
+            clauses.append("key_id = ?")
+            params.append(key_id)
+        if severities:
+            placeholders = ",".join("?" for _ in severities)
+            clauses.append(f"severity IN ({placeholders})")
+            params.extend(severities)
+        where_sql = " WHERE " + " AND ".join(clauses)
+        with self._lock:
+            row = self._conn.execute(f"SELECT COUNT(*) FROM policy_violations{where_sql}", tuple(params)).fetchone()
+            return int(row[0]) if row else 0
+
+    def update_policy_violation(
+        self,
+        violation_id: str,
+        status: Optional[str] = None,
+        assigned_to: Optional[str] = None,
+        resolved_by: Optional[str] = None,
+        resolved_at: Optional[str] = None,
+        resolution_note: Optional[str] = None,
+        external_ticket_ref: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        now = _utc_now_iso()
+        with self._lock:
+            existing = self.get_policy_violation(violation_id)
+            if not existing:
+                return None
+            new_status = status if status is not None else existing["status"]
+            new_assigned = assigned_to if assigned_to is not None else existing["assigned_to"]
+            new_res_by = resolved_by if resolved_by is not None else existing["resolved_by"]
+            new_res_at = resolved_at if resolved_at is not None else existing["resolved_at"]
+            new_note = resolution_note if resolution_note is not None else existing["resolution_note"]
+            new_ext = external_ticket_ref if external_ticket_ref is not None else existing["external_ticket_ref"]
+            new_meta = metadata if metadata is not None else existing["metadata"]
+            self._conn.execute(
+                """
+                UPDATE policy_violations
+                SET updated_at = ?, status = ?, assigned_to = ?, resolved_by = ?,
+                    resolved_at = ?, resolution_note = ?, external_ticket_ref = ?, metadata_json = ?
+                WHERE violation_id = ?
+                """,
+                (
+                    now,
+                    new_status,
+                    new_assigned,
+                    new_res_by,
+                    new_res_at,
+                    new_note,
+                    new_ext,
+                    json.dumps(new_meta, ensure_ascii=False),
+                    violation_id,
+                ),
+            )
+            self._conn.commit()
+        return self.get_policy_violation(violation_id)
+
+    @staticmethod
+    def _deserialize_remediation_execution(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["detail"] = json.loads(d.pop("detail_json", "{}") or "{}")
+        return d
+
+    def record_remediation_execution(
+        self,
+        violation_id: str,
+        action_type: str,
+        mode: str,
+        status: str,
+        target_ref: str = "",
+        connector_id: Optional[str] = None,
+        attempts: int = 1,
+        http_status: Optional[int] = None,
+        external_ref: Optional[str] = None,
+        detail: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        execution_id = f"rem-{uuid.uuid4().hex[:12]}"
+        now = _utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO remediation_executions (
+                    execution_id, violation_id, created_at, action_type, mode,
+                    status, connector_id, target_ref, attempts, http_status,
+                    external_ref, detail_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    execution_id,
+                    violation_id,
+                    now,
+                    action_type,
+                    mode,
+                    status,
+                    connector_id,
+                    target_ref,
+                    int(attempts),
+                    http_status,
+                    external_ref,
+                    json.dumps(detail or {}, ensure_ascii=False),
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM remediation_executions WHERE execution_id = ?", (execution_id,)
+            ).fetchone()
+            return self._deserialize_remediation_execution(row)  # type: ignore
+
+    def list_remediation_executions(
+        self, violation_id: Optional[str] = None, limit: int = 200
+    ) -> List[Dict[str, Any]]:
+        with self._lock:
+            if violation_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM remediation_executions WHERE violation_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (violation_id, int(limit)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM remediation_executions ORDER BY created_at DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            return [self._deserialize_remediation_execution(r) for r in rows]
+
+    @staticmethod
+    def _deserialize_connector(row: sqlite3.Row, include_secrets: bool = False) -> Dict[str, Any]:
+        d = dict(row)
+        d["enabled"] = bool(d["enabled"])
+        d["dry_run"] = bool(d["dry_run"])
+        d["severities"] = json.loads(d.pop("severities_json", "[]") or "[]")
+        d["categories"] = json.loads(d.pop("categories_json", "[]") or "[]")
+        auth_headers = json.loads(d.pop("auth_headers_json", "{}") or "{}")
+        config = json.loads(d.pop("config_json", "{}") or "{}")
+        raw_secret = d.get("signing_secret", "") or ""
+        if include_secrets:
+            d["auth_headers"] = auth_headers
+            d["config"] = config
+        else:
+            d["signing_secret"] = ("***" + raw_secret[-4:]) if raw_secret else ""
+            d["auth_headers"] = {k: "***" for k in auth_headers}
+            if isinstance(config, dict) and config.get("channel_access_token"):
+                tok = str(config["channel_access_token"])
+                config["channel_access_token"] = ("***" + tok[-4:]) if len(tok) > 4 else "***"
+            d["config"] = config
+        return d
+
+    def create_remediation_connector(
+        self,
+        name: str,
+        connector_type: str,
+        endpoint_url: str = "",
+        enabled: bool = True,
+        dry_run: bool = True,
+        severities: Optional[List[str]] = None,
+        categories: Optional[List[str]] = None,
+        signing_secret: str = "",
+        auth_headers: Optional[Dict[str, str]] = None,
+        config: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        connector_id = f"conn-{uuid.uuid4().hex[:10]}"
+        now = _utc_now_iso()
+        sev_list = severities if severities is not None else ["critical", "high"]
+        cat_list = categories if categories is not None else ["*"]
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO remediation_connectors (
+                    connector_id, name, connector_type, endpoint_url, enabled, dry_run,
+                    severities_json, categories_json, signing_secret, auth_headers_json,
+                    config_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    connector_id,
+                    name,
+                    connector_type,
+                    endpoint_url,
+                    1 if enabled else 0,
+                    1 if dry_run else 0,
+                    json.dumps(sev_list),
+                    json.dumps(cat_list),
+                    signing_secret,
+                    json.dumps(auth_headers or {}, ensure_ascii=False),
+                    json.dumps(config or {}, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            self._conn.commit()
+        return self.get_remediation_connector(connector_id, include_secrets=False)  # type: ignore
+
+    def get_remediation_connector(
+        self, connector_id: str, include_secrets: bool = False
+    ) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM remediation_connectors WHERE connector_id = ?",
+                (connector_id,),
+            ).fetchone()
+            return self._deserialize_connector(row, include_secrets=include_secrets) if row else None
+
+    def list_remediation_connectors(
+        self, enabled_only: bool = False, include_secrets: bool = False
+    ) -> List[Dict[str, Any]]:
+        with self._lock:
+            q = "SELECT * FROM remediation_connectors"
+            if enabled_only:
+                q += " WHERE enabled = 1"
+            q += " ORDER BY created_at DESC"
+            rows = self._conn.execute(q).fetchall()
+            return [self._deserialize_connector(r, include_secrets=include_secrets) for r in rows]
+
+    def delete_remediation_connector(self, connector_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM remediation_connectors WHERE connector_id = ?", (connector_id,)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def save_compliance_report(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO compliance_reports (
+                    report_id, created_at, generated_by, framework, period_start_utc,
+                    period_end_utc, ou_id, user_id, statute, posture_status,
+                    chain_valid, total_events, total_violations, evidence_sha256,
+                    signature_hmac_sha256, report_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["report_id"],
+                    record["created_at"],
+                    record["generated_by"],
+                    record["framework"],
+                    record["period_start_utc"],
+                    record["period_end_utc"],
+                    record.get("ou_id"),
+                    record.get("user_id"),
+                    record.get("statute"),
+                    record["posture_status"],
+                    1 if record["chain_valid"] else 0,
+                    int(record["total_events"]),
+                    int(record["total_violations"]),
+                    record["evidence_sha256"],
+                    record.get("signature_hmac_sha256"),
+                    json.dumps(record["report"], ensure_ascii=False),
+                ),
+            )
+            self._conn.commit()
+        return record["report"]
+
+    def list_compliance_reports(
+        self, framework: Optional[str] = None, limit: int = 50
+    ) -> List[Dict[str, Any]]:
+        with self._lock:
+            if framework:
+                rows = self._conn.execute(
+                    """
+                    SELECT report_id, created_at, generated_by, framework, period_start_utc,
+                           period_end_utc, ou_id, user_id, statute, posture_status,
+                           chain_valid, total_events, total_violations, evidence_sha256,
+                           signature_hmac_sha256
+                    FROM compliance_reports WHERE framework = ?
+                    ORDER BY created_at DESC LIMIT ?
+                    """,
+                    (framework, int(limit)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT report_id, created_at, generated_by, framework, period_start_utc,
+                           period_end_utc, ou_id, user_id, statute, posture_status,
+                           chain_valid, total_events, total_violations, evidence_sha256,
+                           signature_hmac_sha256
+                    FROM compliance_reports
+                    ORDER BY created_at DESC LIMIT ?
+                    """,
+                    (int(limit),),
+                ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["chain_valid"] = bool(d["chain_valid"])
+                out.append(d)
+            return out
+
+    def get_compliance_report(self, report_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM compliance_reports WHERE report_id = ?", (report_id,)
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            report_obj = json.loads(d["report_json"])
+            return {
+                "report_id": d["report_id"],
+                "created_at": d["created_at"],
+                "generated_by": d["generated_by"],
+                "framework": d["framework"],
+                "posture_status": d["posture_status"],
+                "chain_valid": bool(d["chain_valid"]),
+                "evidence_sha256": d["evidence_sha256"],
+                "signature_hmac_sha256": d["signature_hmac_sha256"],
+                "report": report_obj,
+            }
+
+    def get_compliance_remediation_metrics(self) -> Dict[str, Any]:
+        with self._lock:
+            v_tot = self._conn.execute(
+                "SELECT severity, category, COUNT(*) AS cnt FROM policy_violations GROUP BY severity, category"
+            ).fetchall()
+            v_open = self._conn.execute(
+                "SELECT severity, COUNT(*) AS cnt FROM policy_violations WHERE status IN ('open', 'acknowledged', 'remediating') GROUP BY severity"
+            ).fetchall()
+            rem_tot = self._conn.execute(
+                "SELECT action_type, status, COUNT(*) AS cnt FROM remediation_executions GROUP BY action_type, status"
+            ).fetchall()
+            rep_tot = self._conn.execute(
+                "SELECT framework, COUNT(*) AS cnt FROM compliance_reports GROUP BY framework"
+            ).fetchall()
+            return {
+                "violations_by_severity_category": [dict(r) for r in v_tot],
+                "open_violations_by_severity": [dict(r) for r in v_open],
+                "remediations_by_action_status": [dict(r) for r in rem_tot],
+                "reports_by_framework": [dict(r) for r in rep_tot],
+            }
+
+    # ------------------------------------------------------------------
+    # Versioned Prompt Template Registry
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _compute_prompt_template_sha256(
+        system_template: str,
+        grounding_instructions: str,
+        output_schema: Optional[Dict[str, Any]],
+    ) -> str:
+        body = json.dumps(
+            {
+                "system_template": system_template,
+                "grounding_instructions": grounding_instructions,
+                "output_schema": output_schema or {},
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _deserialize_prompt_template(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["output_schema"] = json.loads(d.pop("output_schema_json", "{}") or "{}")
+        return d
+
+    def upsert_prompt_template(
+        self,
+        template_id: str,
+        name: str,
+        system_template: str,
+        version: str = "1.0.0",
+        use_case: str = "rag_qa",
+        ou_scope: str = "*",
+        grounding_instructions: str = "",
+        citation_format: str = "[N]",
+        output_schema: Optional[Dict[str, Any]] = None,
+        default_temperature: Optional[float] = 0.1,
+        status: str = "active",
+    ) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        schema_obj = output_schema or {}
+        sha = self._compute_prompt_template_sha256(system_template, grounding_instructions, schema_obj)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO prompt_templates (
+                    template_id, version, name, use_case, ou_scope, system_template,
+                    grounding_instructions, citation_format, output_schema_json,
+                    default_temperature, status, sha256, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(template_id) DO UPDATE SET
+                    version = excluded.version,
+                    name = excluded.name,
+                    use_case = excluded.use_case,
+                    ou_scope = excluded.ou_scope,
+                    system_template = excluded.system_template,
+                    grounding_instructions = excluded.grounding_instructions,
+                    citation_format = excluded.citation_format,
+                    output_schema_json = excluded.output_schema_json,
+                    default_temperature = excluded.default_temperature,
+                    status = excluded.status,
+                    sha256 = excluded.sha256,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    template_id,
+                    version,
+                    name,
+                    use_case,
+                    ou_scope,
+                    system_template,
+                    grounding_instructions,
+                    citation_format,
+                    json.dumps(schema_obj, ensure_ascii=False),
+                    default_temperature,
+                    status,
+                    sha,
+                    now,
+                    now,
+                ),
+            )
+            self._conn.commit()
+        return self.get_prompt_template(template_id)  # type: ignore
+
+    def get_prompt_template(self, template_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM prompt_templates WHERE template_id = ?", (template_id,)
+            ).fetchone()
+            return self._deserialize_prompt_template(row) if row else None
+
+    def list_prompt_templates(
+        self, status: Optional[str] = None, ou_scope: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if ou_scope:
+            clauses.append("(ou_scope = '*' OR ou_scope = ?)")
+            params.append(ou_scope)
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM prompt_templates{where_sql} ORDER BY template_id",
+                tuple(params),
+            ).fetchall()
+            return [self._deserialize_prompt_template(r) for r in rows]
+
+    def delete_prompt_template(self, template_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM prompt_templates WHERE template_id = ?", (template_id,))
+            self._conn.commit()
+            return cur.rowcount > 0

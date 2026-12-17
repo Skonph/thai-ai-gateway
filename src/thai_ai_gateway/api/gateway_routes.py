@@ -33,6 +33,11 @@ class ChatCompletionsRequest(BaseModel):
     max_tokens: int = 700
     cache_control: Optional[str] = None
     routing_strategy: Optional[str] = None
+    prompt_template_id: Optional[str] = None
+    template_vars: Optional[Dict[str, Any]] = None
+    require_citations: bool = False
+    quality_mode: Optional[str] = None
+    response_schema: Optional[Dict[str, Any]] = None
 
 
 class McpAuthorizeRequest(BaseModel):
@@ -103,6 +108,11 @@ def create_gateway_router(pipeline: GatewayPipeline) -> APIRouter:
                 max_tokens=req.max_tokens,
                 cache_control=req.cache_control,
                 routing_strategy=req.routing_strategy,
+                prompt_template_id=req.prompt_template_id,
+                template_vars=req.template_vars,
+                require_citations=req.require_citations,
+                quality_mode=req.quality_mode,
+                response_schema=req.response_schema,
                 source_ip=client_ip,
                 endpoint="/v1/chat/completions",
             )
