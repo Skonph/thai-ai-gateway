@@ -24,7 +24,14 @@ Please include:
 - Affected module, policy key, or endpoint (`/v1/chat/completions`, `/v1/mcp/authorize`, `/v1/mcp/tools/call`, `/v1/admin/*`).
 - Minimal reproduction steps, sanitized proof-of-concept payload, or suggested patch.
 
-**Response Target:** We aim to acknowledge responsible reports within **48 hours**, validate severity, and coordinate a fix before public disclosure.
+**Response Target:** We aim to acknowledge responsible reports within **48 hours**, validate severity, and target a coordinated fix for critical issues within **7 days** before public disclosure.
+
+## Scope & Safe-Harbor Transparency
+
+This repository operates a **community Coordinated Vulnerability Disclosure (CVD)** program. To set transparent expectations for enterprise reviewers:
+- There is **no formal third-party external penetration test or cash bug bounty program yet**; disclosures are handled directly by the maintainers under Apache-2.0 open-core governance.
+- Good-faith security research against your own local/test deployments of `thai-ai-gateway` (without impacting third-party systems or user data) is welcomed and considered authorized for disclosure to the channels above.
+- **In scope:** PII/PDPA detection & masking bypasses, Unicode/obfuscation evasion, prompt or indirect RAG injection bypasses, CCA B.E. 2560 / Criminal Code Sec. 112 / Frontier Threat Pack bypasses, MCP RBAC/HITL bypasses, FinOps quota bypasses, and CCA Sec. 26 SHA-256 audit-chain tampering.
 
 ## Security Pull Requests & Hardening Contributions
 

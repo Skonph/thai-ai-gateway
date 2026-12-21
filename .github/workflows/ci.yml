@@ -8,6 +8,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   test-and-eval:
     name: Zero-Dependency Unit Tests & Red-Team Eval Gate
@@ -29,7 +32,7 @@ jobs:
         run: python3 scripts/validate_rule_packs.py --check
 
       - name: Bytecode & syntax check
-        run: python3 -m compileall -q src tests evals scripts
+        run: python3 -m compileall -q src tests evals scripts benchmarks
 
       - name: Run zero-dependency unit & integration test suite
         run: PYTHONPATH=src python3 -m unittest discover -s tests -v
@@ -37,9 +40,47 @@ jobs:
       - name: Run offline red-team & quality evaluation CI gate
         run: PYTHONPATH=src python3 evals/run_evals.py --output-dir evals/reports
 
+      - name: Run A/B decision grounding benchmark smoke check
+        run: PYTHONPATH=src python3 benchmarks/ab_decision_grounding.py --skip-subprocess --output-dir "${RUNNER_TEMP}/ab_reports"
+
       - name: Upload evaluation reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: eval-reports
           path: evals/reports/
+
+  security-sast-and-secrets:
+    name: Secret Scan (gitleaks) & Python SAST (bandit)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository (full history for gitleaks)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install and run gitleaks CLI (pinned v8.21.2 + SHA-256 verified)
+        env:
+          GITLEAKS_VERSION: "8.21.2"
+          GITLEAKS_SHA256: "5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba"
+        shell: bash
+        run: |
+          TAR="${RUNNER_TEMP}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --proto '=https' --tlsv1.2 \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            -o "${TAR}"
+          echo "${GITLEAKS_SHA256}  ${TAR}" | sha256sum -c -
+          tar -xzf "${TAR}" -C "${RUNNER_TEMP}" gitleaks
+          "${RUNNER_TEMP}/gitleaks" detect --source . --verbose --redact --no-banner
+
+      - name: Install and run Bandit Python SAST (pinned v1.9.4, medium+ severity)
+        run: |
+          python3 -m pip install bandit==1.9.4
+          bandit -r src -ll -q

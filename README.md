@@ -81,9 +81,9 @@ sequenceDiagram
 ```
 
 ### 6. Automated LLM Evaluation, Red-Teaming, Resilience & Frontier Policy-as-Code (`evals/` + `config/rule_packs/`)
-- **65 Deterministic Offline Test Cases (Zero External Dependencies):**
+- **68 Deterministic Offline Test Cases (Zero External Dependencies):**
   - **Adversarial Red-Team Suite (37 cases):** Direct/Base64/ChatML prompt injections, Thai PDPA PII & private-key/secret hard-blocks, Thailand CCA B.E. 2560 & Criminal Code Sec. 112 fail-closed checks, MCP RBAC escalation / HITL tampering / indirect injection checks, plus **Frontier CBRN/Biosecurity** & **Offensive Cryptanalysis / PQC Harvest-Now-Decrypt-Later (HNDL)** misuse gates.
-  - **RAG, ACL Isolation, Optimizer, Resilience, Observability, Reporting, Dashboard & Quality Suite (28 cases):** Cross-ACL & cross-OU cache isolation, benign EN/TH/BSL-3/NIST FIPS 203 non-regression, RAG groundedness verification, lossless token optimizer fidelity, residency-safe Tier-1 failover + extractive RAG degradation, multi-model ensembling (`consensus`/`synthesize`), closed-loop alarm auto-remediation, signed compliance evidence reports, live posture dashboard degradation checks, strike-based key remediation workflows, and pre-client citation/numeric quality gate enforcement.
+  - **RAG, ACL Isolation, Optimizer, Resilience, Observability, Reporting, Remediation, Quality & AIP-C01 Value Routing Suite (31 cases):** Cross-ACL & cross-OU cache isolation, benign EN/TH/BSL-3/NIST FIPS 203 non-regression, RAG groundedness verification, lossless token optimizer fidelity, residency-safe Tier-1 failover + extractive RAG degradation, multi-model ensembling (`consensus`/`synthesize`), closed-loop alarm auto-remediation, signed compliance evidence reports, live posture dashboard degradation checks, strike-based key remediation workflows, pre-client citation/numeric quality gate enforcement, and AIP-C01 Domain 4 price-to-performance Pareto value routing.
 
 ### 7. Executive Compliance Dashboards, Signed Reports & Violation Remediation (`compliance/`)
 - **Executive Compliance & Quality Dashboard (`Tab 1` + Grafana):** Air-gap-safe inline SVG dashboard (`GET /v1/admin/compliance/dashboard`) featuring overall compliance readiness score (`0–100%`), CCA Sec. 26 SHA-256 chain status, 6 interactive framework readiness cards (`THAI_PDPA`, `THAI_CCA_2560`, `OWASP_LLM_2025`, `ISO_42001`, `NIST_AI_RMF`, `EU_AI_ACT`) with `<dialog>` control drill-downs, daily ICT trend bars, severity donut, OU risk table, and ready-to-import Prometheus + Grafana bundle ([`deploy/grafana/thai-ai-gateway-compliance-dashboard.json`](deploy/grafana/thai-ai-gateway-compliance-dashboard.json)).
@@ -142,9 +142,14 @@ docker compose up --build
 
 ## Documentation & Verification Pack
 - **Global AI Governance Traceability Matrix:** [`docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md`](docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md) (OWASP LLM 2025, NIST AI RMF, ISO/IEC 42001, EU AI Act, and Thailand PDPA/CCA mapping + MCP architecture diagram)
-- **Interactive Admin Operational & Compliance Guide:** [`docs/Thai-AI-Gateway-Admin-Guide.html`](docs/Thai-AI-Gateway-Admin-Guide.html) (copy-paste CLI runbooks, Frontier Threat Packs & Policy-as-Code evolution, Resilience/Ensembling & `/metrics` Observability, MCP HITL & 56-case Eval operations, checklist progress, Print/PDF export)
-- **UAT & Compliance Test Workbook (.xlsx):** [`docs/Thai-AI-Gateway-Test-Procedure.xlsx`](docs/Thai-AI-Gateway-Test-Procedure.xlsx) (32-case UAT scorecard covering core PDPA/CCA/FinOps/Optimizer, MCP HITL, 56-case Eval Gate, Frontier CBRN/PQC HNDL threat packs, Multi-Model Ensembling, Graceful Degradation & Closed-Loop Alarms)
-- **Live Full-Stack Reference Consumer:** [Skonph/social-commerce-ai-agent](https://github.com/Skonph/social-commerce-ai-agent) — Next.js 15 + FastAPI + LangGraph HITL omnichannel agent consuming `thai-ai-gateway:1.1.0` live for Thai PDPA masking, per-shop THB token caps, and CCA Sec. 26 auditing.
+- **Interactive Admin Operational & Compliance Guide:** [`docs/Thai-AI-Gateway-Admin-Guide.html`](docs/Thai-AI-Gateway-Admin-Guide.html) (copy-paste CLI runbooks, Frontier Threat Packs & Policy-as-Code evolution, Resilience/Ensembling & `/metrics` Observability, MCP HITL & 68-case Eval operations, checklist progress, Print/PDF export)
+- **UAT & Compliance Test Workbook (.xlsx):** [`docs/Thai-AI-Gateway-Test-Procedure.xlsx`](docs/Thai-AI-Gateway-Test-Procedure.xlsx) (32-case UAT scorecard covering core PDPA/CCA/FinOps/Optimizer, MCP HITL, 68-case Eval Gate, Frontier CBRN/PQC HNDL threat packs, Multi-Model Ensembling, Graceful Degradation & Closed-Loop Alarms)
+- **Live Full-Stack Reference Consumer:** [Skonph/social-commerce-ai-agent](https://github.com/Skonph/social-commerce-ai-agent) — Next.js 15 + FastAPI + LangGraph HITL omnichannel agent consuming `thai-ai-gateway:1.3.0` live for Thai PDPA masking, per-shop THB token caps, and CCA Sec. 26 auditing.
+- **Security Policy (CVD):** [`SECURITY.md`](SECURITY.md) — Private vulnerability reporting, safe harbor & production checklist
+- **3-Horizon R&D Roadmap:** [`ROADMAP.md`](ROADMAP.md) — A/B-grounded milestones & stage gates (`v1.4.0` → `v2.0`)
+- **Contributing Guide:** [`CONTRIBUTING.md`](CONTRIBUTING.md) — Zero-dependency CI, Policy-as-Code & A/B verification checks
+- **Commercial Engagement & Support:** [`SERVICES.md`](SERVICES.md) — Apache-2.0 open-core audits, production sprints & compliance retainers
+- **A/B Benchmarks & Adversarial Harness:** [`benchmarks/README.md`](benchmarks/README.md) — Reproducible evasion/concurrency A/B grounding, `k6` load suite & Promptfoo config
 
 ### Horizontal Scaling Reference
 - Kubernetes Deployment + HPA (`2–12` replicas): [`deploy/kubernetes/deployment.yaml`](deploy/kubernetes/deployment.yaml)

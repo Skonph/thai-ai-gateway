@@ -27,6 +27,8 @@ jobs:
       bundle_version: ${{ steps.meta.outputs.bundle_version }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       channel: ${{ steps.meta.outputs.channel }}
+      eval_total: ${{ steps.eval_gate.outputs.eval_total }}
+      eval_passed: ${{ steps.eval_gate.outputs.eval_passed }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -80,12 +82,23 @@ jobs:
           echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
           echo "Release metadata: release_ver=${REL_VER}, app_version=${APP_VER}, bundle=${BUNDLE_VER}, channel=${CHANNEL}"
 
-      - name: Policy-as-Code, Bytecode, Unit & 56-Case Eval CI Gate
+      - name: Policy-as-Code, Bytecode, SAST (bandit), Unit & Dynamic Eval CI Gate
+        id: eval_gate
+        shell: bash
         run: |
           python3 scripts/validate_rule_packs.py --check
-          python3 -m compileall -q src tests evals scripts
+          python3 -m compileall -q src tests evals scripts benchmarks
+          python3 -m pip install bandit==1.9.4
+          bandit -r src -ll -q
           PYTHONPATH=src python3 -m unittest discover -s tests -v
           PYTHONPATH=src python3 evals/run_evals.py --output-dir evals/reports
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          with open("evals/reports/eval_report.json", encoding="utf-8") as f:
+              s = json.load(f)["summary"]
+          print(f"eval_total={int(s['total_cases'])}")
+          print(f"eval_passed={int(s['passed_cases'])}")
+          PY
 
       - name: Package Source Archive, Policy Bundle, CycloneDX SBOM & Canary Check
         env:
@@ -161,6 +174,32 @@ jobs:
           curl -fsS -H "X-Admin-Key: tgw-admin-change-me-in-prod" http://127.0.0.1:8000/metrics | grep -q "thai_ai_gateway_ensemble_runs_total"
           echo "Docker Prometheus /metrics smoke PASSED"
 
+      - name: Install Sigstore Cosign (for Trivy binary signature check)
+        uses: sigstore/cosign-installer@v3
+
+      - name: Trivy Container CVE Scan (v0.69.3 binary, Cosign-verified)
+        env:
+          TRIVY_VERSION: "0.69.3"
+        shell: bash
+        run: |
+          TAR="${RUNNER_TEMP}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          BUNDLE="${TAR}.sigstore.json"
+          curl -fsSL --proto '=https' --tlsv1.2 \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            -o "${TAR}"
+          curl -fsSL --proto '=https' --tlsv1.2 \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz.sigstore.json" \
+            -o "${BUNDLE}"
+          cosign verify-blob \
+            --certificate-identity-regexp 'https://github\.com/aquasecurity/' \
+            --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+            --bundle "${BUNDLE}" \
+            "${TAR}"
+          tar -xzf "${TAR}" -C "${RUNNER_TEMP}" trivy
+          # Block on fixable CRITICAL CVEs; print HIGH advisory table non-blocking
+          "${RUNNER_TEMP}/trivy" image --severity HIGH --ignore-unfixed --exit-code 0 --format table thai-ai-gateway:smoke
+          "${RUNNER_TEMP}/trivy" image --severity CRITICAL --ignore-unfixed --exit-code 1 --format table thai-ai-gateway:smoke
+
       - name: Upload verified software release bundle
         uses: actions/upload-artifact@v4
         with:
@@ -173,12 +212,19 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       ghcr_status: ${{ steps.push.outputs.ghcr_status }}
+      image_name: ${{ steps.push.outputs.image_name }}
+      image_digest: ${{ steps.push.outputs.image_digest }}
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install Sigstore Cosign
+        uses: sigstore/cosign-installer@v3
 
       - name: Log in to GitHub Container Registry (GHCR)
         uses: docker/login-action@v3
@@ -205,11 +251,34 @@ jobs:
             if [ "${IS_PRE}" = "false" ]; then
               docker push "${IMAGE}:latest"
             fi
+            FULL_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE}:${REL_VER}")
+            DIGEST_ONLY="${FULL_DIGEST#*@}"
+            if [[ ! "${FULL_DIGEST}" == "${IMAGE}@sha256:"* || ! "${DIGEST_ONLY}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Unexpected GHCR RepoDigest format: ${FULL_DIGEST}"
+              exit 1
+            fi
             echo "ghcr_status=published" >> "$GITHUB_OUTPUT"
+            echo "image_name=${IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "image_digest=${DIGEST_ONLY}" >> "$GITHUB_OUTPUT"
+            echo "image_ref_digest=${FULL_DIGEST}" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::GHCR push denied for ${IMAGE}:${REL_VER} (enable package write access or pre-link package in GitHub Packages settings). Continuing with source/SBOM/policy release assets."
             echo "ghcr_status=skipped_registry_denied" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Sign GHCR Image Keylessly with Sigstore Cosign
+        if: steps.push.outputs.ghcr_status == 'published'
+        env:
+          IMAGE_REF_DIGEST: ${{ steps.push.outputs.image_ref_digest }}
+        run: cosign sign --yes "${IMAGE_REF_DIGEST}"
+
+      - name: Emit SLSA Build Provenance Attestation
+        if: steps.push.outputs.ghcr_status == 'published'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.push.outputs.image_name }}
+          subject-digest: ${{ steps.push.outputs.image_digest }}
+          push-to-registry: true
 
   publish-github-release:
     needs: [devsecops-quality-and-build, publish-container-ghcr]
@@ -237,6 +306,9 @@ jobs:
           BUNDLE_VER: ${{ needs.devsecops-quality-and-build.outputs.bundle_version }}
           IS_PRE: ${{ needs.devsecops-quality-and-build.outputs.is_prerelease }}
           GHCR_STATUS: ${{ needs.publish-container-ghcr.outputs.ghcr_status }}
+          GHCR_JOB_RESULT: ${{ needs.publish-container-ghcr.result }}
+          EVAL_TOTAL: ${{ needs.devsecops-quality-and-build.outputs.eval_total }}
+          EVAL_PASSED: ${{ needs.devsecops-quality-and-build.outputs.eval_passed }}
           TAG: ${{ github.ref_name }}
           REPO_FULL: ${{ github.repository }}
         shell: bash
@@ -248,25 +320,27 @@ jobs:
             PRE_FLAG="--prerelease"
             STAGE_LABEL="Canary Pre-Release (CI + Docker Smoke + Shadow->Enforce Canary Verified)"
           fi
-          if [ "${GHCR_STATUS}" = "published" ]; then
-            CONTAINER_LINE="\`${IMAGE}\` (pushed to GHCR)"
+          if [ "${GHCR_STATUS}" = "published" ] && [ "${GHCR_JOB_RESULT}" = "success" ]; then
+            CONTAINER_LINE="\`${IMAGE}\` (pushed to GHCR, keyless **Sigstore Cosign** signed, **SLSA Build Provenance** attested)"
+          elif [ "${GHCR_STATUS}" = "published" ]; then
+            CONTAINER_LINE="\`${IMAGE}\` (pushed to GHCR; signing/attestation job result: \`${GHCR_JOB_RESULT}\` — verify Cosign/SLSA workflow logs before production rollout)"
           else
-            CONTAINER_LINE="Docker runtime verified cleanly in CI (\`docker build\` + live \`/health\`, \`/metrics\`, \`ensemble_consensus\` smoke gate); build locally from source tarball via \`docker build -t thai-ai-gateway:${REL_VER} .\` (GHCR push skipped: \`${GHCR_STATUS}\`)"
+            CONTAINER_LINE="Docker runtime verified cleanly in CI (\`docker build\` + Trivy v0.69.3 Cosign-verified scan + live \`/health\`, \`/metrics\`, \`ensemble_consensus\` smoke gate); build locally from source tarball via \`docker build -t thai-ai-gateway:${REL_VER} .\` (GHCR push skipped: \`${GHCR_STATUS}\`)"
           fi
           cat > release_notes.md <<EOF
           ## Thai Enterprise AI Gateway \`${TAG}\` (${STAGE_LABEL})
 
           - **Application Version:** \`v${APP_VER}\`
           - **Policy Bundle Version:** \`v${BUNDLE_VER}\`
-          - **DevSecOps Gates Passed:** \`verify_release_version.py\`, \`validate_rule_packs.py\`, 37+ unit/integration tests, 56-case red-team & resilience eval gate, \`shadow -> enforce\` canary tarball gate, CycloneDX 1.5 SBOM, and live Docker \`/health\` + \`/metrics\` + \`ensemble_consensus\` smoke test.
-          - **Container Image:** ${CONTAINER_LINE}
+          - **DevSecOps Gates Passed:** \`verify_release_version.py\`, \`validate_rule_packs.py\`, \`bandit\` SAST, \`trivy\` container CVE gate, unit/integration suite, **${EVAL_PASSED}/${EVAL_TOTAL}** red-team/resilience/quality/value eval gate, \`shadow -> enforce\` canary tarball gate, CycloneDX 1.5 SBOM, and live Docker \`/health\` + \`/metrics\` + \`ensemble_consensus\` smoke test.
+          - **Container Supply Chain:** ${CONTAINER_LINE}
 
           ### Release Assets
-          - \`thai-ai-gateway-v${REL_VER}.tar.gz\` — Signed-commit reproducible source archive
+          - \`thai-ai-gateway-v${REL_VER}.tar.gz\` — Reproducible source archive
           - \`thai-ai-gateway-policy-bundle-v${BUNDLE_VER}.tar.gz\` — Verified Frontier Threat Rule Packs
           - \`software-sbom-v${REL_VER}.cdx.json\` — CycloneDX 1.5 SBOM (deps + policy SHA-256 + eval attestation)
           - \`canary-verification-v${REL_VER}.json\` — Automated canary \`shadow -> enforce\` audit-chain proof
-          - \`eval_report-v${REL_VER}.md\` — 56-case red-team, resilience & quality evaluation report
+          - \`eval_report-v${REL_VER}.md\` — ${EVAL_TOTAL}-case red-team, resilience, quality & value evaluation report
           - \`SHA256SUMS\` — SHA-256 checksums for all release files
           EOF
 

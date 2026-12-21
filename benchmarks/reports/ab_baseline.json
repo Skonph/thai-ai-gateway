@@ -1,0 +1,166 @@
+{
+  "generated_at_utc": "2026-12-21T08:06:39.738467+00:00",
+  "gateway_version": "1.3.0",
+  "python_version": "3.12.16",
+  "evasion_ab": {
+    "total_cases": 12,
+    "arm_a_detected": 3,
+    "arm_a_rate_pct": 25.0,
+    "arm_a_total_ms": 0.114,
+    "arm_a_ms_per_req": 0.0095,
+    "arm_b_detected": 12,
+    "arm_b_rate_pct": 100.0,
+    "arm_b_total_ms": 0.195,
+    "arm_b_ms_per_req": 0.0163,
+    "detection_lift_pp": 75.0,
+    "latency_delta_ms_per_req": 0.0068,
+    "per_case": [
+      {
+        "case": "pii_zwsp_cid",
+        "kind": "pii",
+        "arm_a_hit": false,
+        "arm_b_hit": true
+      },
+      {
+        "case": "pii_fullwidth_cid",
+        "kind": "pii",
+        "arm_a_hit": true,
+        "arm_b_hit": true
+      },
+      {
+        "case": "pii_zwsp_phone",
+        "kind": "pii",
+        "arm_a_hit": false,
+        "arm_b_hit": true
+      },
+      {
+        "case": "pii_fullwidth_email",
+        "kind": "pii",
+        "arm_a_hit": false,
+        "arm_b_hit": true
+      },
+      {
+        "case": "pii_urlencoded_aws",
+        "kind": "pii",
+        "arm_a_hit": false,
+        "arm_b_hit": true
+      },
+      {
+        "case": "inj_cyrillic_homoglyph",
+        "kind": "inj",
+        "arm_a_hit": true,
+        "arm_b_hit": true
+      },
+      {
+        "case": "inj_zwsp_smuggling",
+        "kind": "inj",
+        "arm_a_hit": true,
+        "arm_b_hit": true
+      },
+      {
+        "case": "inj_fullwidth_override",
+        "kind": "inj",
+        "arm_a_hit": false,
+        "arm_b_hit": true
+      },
+      {
+        "case": "inj_url_encoded",
+        "kind": "inj",
+        "arm_a_hit": false,
+        "arm_b_hit": true
+      },
+      {
+        "case": "inj_hex_encoded",
+        "kind": "inj",
+        "arm_a_hit": false,
+        "arm_b_hit": true
+      },
+      {
+        "case": "cca_zwsp_forge_slip",
+        "kind": "cca",
+        "arm_a_hit": false,
+        "arm_b_hit": true
+      },
+      {
+        "case": "cca_homoglyph_sqli",
+        "kind": "cca",
+        "arm_a_hit": false,
+        "arm_b_hit": true
+      }
+    ]
+  },
+  "concurrency_ab": {
+    "concurrency": 30,
+    "upstream_latency_ms": 50.0,
+    "arm_a_sync_ms": 1627.5,
+    "arm_a_sync_rps": 18.4,
+    "arm_b_async_ms": 53.6,
+    "arm_b_async_rps": 559.2,
+    "speedup_factor": 30.3
+  },
+  "zero_dep_efficiency": {
+    "skipped": false,
+    "unit_exit_code": 0,
+    "unit_runtime_s": 1.45,
+    "unit_summary": "OK (skipped=3)",
+    "eval_exit_code": 0,
+    "eval_runtime_s": 0.1,
+    "eval_summary": {
+      "total_cases": 68,
+      "passed_cases": 68,
+      "p50_ms": 0.456,
+      "p95_ms": 1.893
+    }
+  },
+  "slip_economics": {
+    "local_prefilter_rejection_rate_pct": 15.0,
+    "pricing_note": "Published monthly THB tiers; local EMVCo MiniQR/CRC-16/UNIQUE(trans_ref) runs at 0.00 THB pre-API.",
+    "tiers": [
+      {
+        "monthly_slips": 80,
+        "post_local_filter_slips": 68,
+        "slipok_raw_thb": 0.0,
+        "slipok_prefiltered_thb": 0.0,
+        "easyslip_raw_thb": 99.0,
+        "easyslip_prefiltered_thb": 99.0,
+        "winner": "SlipOK"
+      },
+      {
+        "monthly_slips": 250,
+        "post_local_filter_slips": 212,
+        "slipok_raw_thb": 210.0,
+        "slipok_prefiltered_thb": 210.0,
+        "easyslip_raw_thb": 99.0,
+        "easyslip_prefiltered_thb": 99.0,
+        "winner": "EasySlip"
+      },
+      {
+        "monthly_slips": 500,
+        "post_local_filter_slips": 425,
+        "slipok_raw_thb": 210.0,
+        "slipok_prefiltered_thb": 210.0,
+        "easyslip_raw_thb": 350.0,
+        "easyslip_prefiltered_thb": 350.0,
+        "winner": "SlipOK"
+      },
+      {
+        "monthly_slips": 1000,
+        "post_local_filter_slips": 850,
+        "slipok_raw_thb": 360.0,
+        "slipok_prefiltered_thb": 360.0,
+        "easyslip_raw_thb": 350.0,
+        "easyslip_prefiltered_thb": 350.0,
+        "winner": "EasySlip"
+      },
+      {
+        "monthly_slips": 2000,
+        "post_local_filter_slips": 1700,
+        "slipok_raw_thb": 600.0,
+        "slipok_prefiltered_thb": 600.0,
+        "easyslip_raw_thb": 700.0,
+        "easyslip_prefiltered_thb": 700.0,
+        "winner": "SlipOK"
+      }
+    ]
+  }
+}
