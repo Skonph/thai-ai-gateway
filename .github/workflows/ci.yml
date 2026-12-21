@@ -87,7 +87,7 @@ jobs:
 
       - name: Run pip-audit Python SCA on runtime & [prod] dependencies
         run: |
-          python3 -m pip install pip-audit==2.9.0 -e ".[prod]"
+          python3 -m pip install "setuptools>=84.1.0" pip-audit==2.9.0 -e ".[prod]"
           pip-audit --skip-editable --desc --progress-spinner off
 
   distributed-state-integration:
