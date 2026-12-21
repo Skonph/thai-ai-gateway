@@ -1,0 +1,488 @@
+"""
+PostgreSQL Storage Backend for Multi-Replica `thai-ai-gateway` Deployments.
+
+Uses lazy `psycopg` (v3) import (optional extra: `pip install 'thai-ai-gateway[prod]'`)
+so zero-dependency single-node SQLite mode remains the default. Activated automatically
+whenever `GATEWAY_DATABASE_URL` starts with `postgres://` or `postgresql://`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from ..config import get_default_policy
+from .sqlite_store import SqliteGatewayStore
+
+try:
+    import psycopg  # type: ignore
+    from psycopg.rows import dict_row  # type: ignore
+
+    HAS_PSYCOPG = True
+except ImportError:
+    psycopg = None  # type: ignore
+    dict_row = None  # type: ignore
+    HAS_PSYCOPG = False
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class PostgresGatewayStore:
+    """Thread-safe PostgreSQL repository implementing `GatewayStoreProtocol`."""
+
+    def __init__(
+        self,
+        database_url: Optional[str] = None,
+        seed_defaults: bool = True,
+        conn: Any = None,
+    ):
+        url = (database_url or os.getenv("GATEWAY_DATABASE_URL", "")).strip()
+        if conn is not None:
+            self._conn = conn
+        else:
+            if not HAS_PSYCOPG:
+                raise RuntimeError(
+                    "psycopg package is required for PostgresGatewayStore. "
+                    "Install with: pip install 'thai-ai-gateway[prod]'"
+                )
+            if not url:
+                raise ValueError("database_url or GATEWAY_DATABASE_URL is required")
+            self._conn = psycopg.connect(url, autocommit=False, row_factory=dict_row)
+        self._lock = threading.RLock()
+        with self._lock:
+            self._init_schema()
+            if seed_defaults:
+                self._seed_defaults()
+
+    def close(self) -> None:
+        with self._lock:
+            if hasattr(self._conn, "close"):
+                self._conn.close()
+
+    def _init_schema(self) -> None:
+        ddl = """
+        CREATE TABLE IF NOT EXISTS ous (
+            ou_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            daily_token_limit BIGINT NOT NULL,
+            monthly_token_limit BIGINT NOT NULL,
+            daily_budget_usd DOUBLE PRECISION NOT NULL,
+            monthly_budget_usd DOUBLE PRECISION NOT NULL,
+            rpm_limit INTEGER NOT NULL DEFAULT 60,
+            allowed_models_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS users (
+            user_id TEXT PRIMARY KEY,
+            ou_id TEXT NOT NULL REFERENCES ous(ou_id) ON DELETE CASCADE,
+            display_name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'standard',
+            daily_token_limit BIGINT NOT NULL,
+            monthly_token_limit BIGINT NOT NULL,
+            daily_budget_usd DOUBLE PRECISION NOT NULL,
+            monthly_budget_usd DOUBLE PRECISION NOT NULL,
+            rpm_limit INTEGER NOT NULL DEFAULT 30,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS virtual_keys (
+            key_id TEXT PRIMARY KEY,
+            key_prefix TEXT NOT NULL,
+            key_hash TEXT NOT NULL UNIQUE,
+            user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+            ou_id TEXT NOT NULL REFERENCES ous(ou_id) ON DELETE CASCADE,
+            label TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            revoked_at TEXT,
+            suspended_until TEXT,
+            suspension_reason TEXT
+        );
+        CREATE TABLE IF NOT EXISTS policy_config (
+            policy_key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS usage_ledger (
+            usage_id TEXT PRIMARY KEY,
+            timestamp_utc TEXT NOT NULL,
+            date_utc TEXT NOT NULL,
+            month_utc TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            ou_id TEXT NOT NULL,
+            key_prefix TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            prompt_tokens INTEGER NOT NULL,
+            completion_tokens INTEGER NOT NULL,
+            total_tokens INTEGER NOT NULL,
+            tokens_saved INTEGER NOT NULL DEFAULT 0,
+            cost_usd DOUBLE PRECISION NOT NULL,
+            cost_thb DOUBLE PRECISION NOT NULL,
+            cost_saved_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+            cache_hit INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS traffic_logs (
+            seq BIGSERIAL PRIMARY KEY,
+            event_id TEXT NOT NULL UNIQUE,
+            timestamp_utc TEXT NOT NULL,
+            timestamp_ict TEXT NOT NULL,
+            retention_until_utc TEXT NOT NULL,
+            legal_hold INTEGER NOT NULL DEFAULT 0,
+            user_id TEXT NOT NULL,
+            ou_id TEXT NOT NULL,
+            key_prefix TEXT NOT NULL,
+            source_ip TEXT NOT NULL,
+            endpoint TEXT NOT NULL,
+            action TEXT NOT NULL,
+            statutes_json TEXT NOT NULL,
+            pii_summary_json TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            prompt_tokens INTEGER NOT NULL,
+            completion_tokens INTEGER NOT NULL,
+            cost_usd DOUBLE PRECISION NOT NULL,
+            latency_ms DOUBLE PRECISION NOT NULL,
+            prev_hash TEXT NOT NULL,
+            record_hash TEXT NOT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE TABLE IF NOT EXISTS model_value_telemetry (
+            record_id TEXT PRIMARY KEY,
+            timestamp_utc TEXT NOT NULL,
+            date_utc TEXT NOT NULL,
+            ou_id TEXT NOT NULL,
+            model TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            tier TEXT NOT NULL,
+            task_complexity TEXT NOT NULL,
+            quality_score DOUBLE PRECISION NOT NULL,
+            groundedness_score DOUBLE PRECISION NOT NULL,
+            first_pass_ok INTEGER NOT NULL DEFAULT 1,
+            repaired INTEGER NOT NULL DEFAULT 0,
+            succeeded INTEGER NOT NULL DEFAULT 1,
+            latency_ms DOUBLE PRECISION NOT NULL,
+            prompt_tokens INTEGER NOT NULL,
+            completion_tokens INTEGER NOT NULL,
+            effective_cost_usd DOUBLE PRECISION NOT NULL,
+            optimizer_savings_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+            baseline_model TEXT NOT NULL,
+            baseline_cost_usd DOUBLE PRECISION NOT NULL,
+            routing_savings_usd DOUBLE PRECISION NOT NULL,
+            routing_savings_thb DOUBLE PRECISION NOT NULL,
+            routing_objective TEXT NOT NULL
+        );
+        """
+        with self._conn.cursor() as cur:
+            for stmt in [s.strip() for s in ddl.split(";") if s.strip()]:
+                cur.execute(stmt)
+        self._conn.commit()
+
+    def _seed_defaults(self) -> None:
+        now = _utc_now_iso()
+        with self._conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS cnt FROM ous")
+            row = cur.fetchone()
+            cnt = int(row["cnt"] if isinstance(row, dict) else row[0])
+            if cnt == 0:
+                cur.execute(
+                    "INSERT INTO ous (ou_id, name, daily_token_limit, monthly_token_limit, daily_budget_usd, monthly_budget_usd, rpm_limit, allowed_models_json, created_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (ou_id) DO NOTHING",
+                    ("ou_eng", "Engineering", 200000, 4000000, 20.0, 400.0, 120, json.dumps(["*"]), now),
+                )
+                cur.execute(
+                    "INSERT INTO users (user_id, ou_id, display_name, role, daily_token_limit, monthly_token_limit, daily_budget_usd, monthly_budget_usd, rpm_limit, created_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (user_id) DO NOTHING",
+                    ("bob@corp.th", "ou_eng", "Bob Engineer", "standard", 100000, 2000000, 10.0, 200.0, 60, now),
+                )
+                demo_raw = os.getenv("GATEWAY_DEMO_VIRTUAL_KEY", "tgw_live_demo0001_localdevonly")
+                demo_hash = hashlib.sha256(demo_raw.encode("utf-8")).hexdigest()
+                cur.execute(
+                    "INSERT INTO virtual_keys (key_id, key_prefix, key_hash, user_id, ou_id, label, active, created_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, 1, %s) ON CONFLICT (key_id) DO NOTHING",
+                    ("key-demo-bob", demo_raw[:17], demo_hash, "bob@corp.th", "ou_eng", "Demo Local Key", now),
+                )
+            defaults = get_default_policy()
+            for pkey, pval in defaults.items():
+                if isinstance(pval, dict):
+                    cur.execute(
+                        "INSERT INTO policy_config (policy_key, value_json, updated_at) "
+                        "VALUES (%s, %s, %s) ON CONFLICT (policy_key) DO NOTHING",
+                        (pkey, json.dumps(pval, ensure_ascii=False), now),
+                    )
+        self._conn.commit()
+
+    def list_ous(self) -> List[Dict[str, Any]]:
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute("SELECT * FROM ous ORDER BY ou_id")
+            out = []
+            for r in cur.fetchall():
+                d = dict(r)
+                d["allowed_models"] = json.loads(d.pop("allowed_models_json"))
+                out.append(d)
+            return out
+
+    def get_ou(self, ou_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute("SELECT * FROM ous WHERE ou_id = %s", (ou_id,))
+            r = cur.fetchone()
+            if not r:
+                return None
+            d = dict(r)
+            d["allowed_models"] = json.loads(d.pop("allowed_models_json"))
+            return d
+
+    def get_user(self, user_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute("SELECT * FROM users WHERE user_id = %s", (user_id,))
+            r = cur.fetchone()
+            return dict(r) if r else None
+
+    def get_policy(self, policy_key: str) -> Dict[str, Any]:
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute("SELECT value_json FROM policy_config WHERE policy_key = %s", (policy_key,))
+            r = cur.fetchone()
+            return json.loads(r["value_json"]) if r else {}
+
+    def set_policy(self, policy_key: str, value: Dict[str, Any]) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        with self._lock:
+            try:
+                with self._conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO policy_config (policy_key, value_json, updated_at) VALUES (%s, %s, %s) "
+                        "ON CONFLICT (policy_key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = EXCLUDED.updated_at",
+                        (policy_key, json.dumps(value, ensure_ascii=False), now),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return value
+
+    def find_virtual_key_by_hash(self, key_hash: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute("SELECT * FROM virtual_keys WHERE key_hash = %s", (key_hash,))
+            r = cur.fetchone()
+            return dict(r) if r else None
+
+    def store_virtual_key(
+        self,
+        key_id: str,
+        key_prefix: str,
+        key_hash: str,
+        user_id: str,
+        ou_id: str,
+        label: str,
+    ) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        with self._lock:
+            try:
+                with self._conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO virtual_keys (key_id, key_prefix, key_hash, user_id, ou_id, label, active, created_at) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, 1, %s)",
+                        (key_id, key_prefix, key_hash, user_id, ou_id, label, now),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return {
+            "key_id": key_id,
+            "key_prefix": key_prefix,
+            "user_id": user_id,
+            "ou_id": ou_id,
+            "label": label,
+            "active": 1,
+            "created_at": now,
+        }
+
+    def get_period_consumption(
+        self, scope_col: str, scope_val: str, date_utc: str, month_utc: str
+    ) -> Dict[str, float]:
+        if scope_col == "user_id":
+            d_sql = "SELECT COALESCE(SUM(total_tokens), 0) AS t, COALESCE(SUM(cost_usd), 0.0) AS c FROM usage_ledger WHERE user_id = %s AND date_utc = %s"
+            m_sql = "SELECT COALESCE(SUM(total_tokens), 0) AS t, COALESCE(SUM(cost_usd), 0.0) AS c FROM usage_ledger WHERE user_id = %s AND month_utc = %s"
+        elif scope_col == "ou_id":
+            d_sql = "SELECT COALESCE(SUM(total_tokens), 0) AS t, COALESCE(SUM(cost_usd), 0.0) AS c FROM usage_ledger WHERE ou_id = %s AND date_utc = %s"
+            m_sql = "SELECT COALESCE(SUM(total_tokens), 0) AS t, COALESCE(SUM(cost_usd), 0.0) AS c FROM usage_ledger WHERE ou_id = %s AND month_utc = %s"
+        else:
+            raise ValueError("Invalid scope column")
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute(d_sql, (scope_val, date_utc))
+            d_row = cur.fetchone()
+            cur.execute(m_sql, (scope_val, month_utc))
+            m_row = cur.fetchone()
+            return {
+                "daily_tokens": int(d_row["t"]),
+                "daily_cost_usd": float(d_row["c"]),
+                "monthly_tokens": int(m_row["t"]),
+                "monthly_cost_usd": float(m_row["c"]),
+            }
+
+    def insert_usage(self, row: Dict[str, Any]) -> None:
+        with self._lock:
+            try:
+                with self._conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO usage_ledger (usage_id, timestamp_utc, date_utc, month_utc, user_id, ou_id, key_prefix, "
+                        "provider, model, prompt_tokens, completion_tokens, total_tokens, tokens_saved, cost_usd, cost_thb, cost_saved_usd, cache_hit) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        (
+                            row["usage_id"],
+                            row["timestamp_utc"],
+                            row["date_utc"],
+                            row["month_utc"],
+                            row["user_id"],
+                            row["ou_id"],
+                            row["key_prefix"],
+                            row["provider"],
+                            row["model"],
+                            int(row["prompt_tokens"]),
+                            int(row["completion_tokens"]),
+                            int(row["total_tokens"]),
+                            int(row.get("tokens_saved", 0)),
+                            float(row["cost_usd"]),
+                            float(row["cost_thb"]),
+                            float(row.get("cost_saved_usd", 0.0)),
+                            1 if row.get("cache_hit") else 0,
+                        ),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def list_traffic_logs(self, limit: int = 100, asc: bool = False) -> List[Dict[str, Any]]:
+        sql = (
+            "SELECT * FROM traffic_logs ORDER BY seq ASC LIMIT %s"
+            if asc
+            else "SELECT * FROM traffic_logs ORDER BY seq DESC LIMIT %s"
+        )
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute(sql, (int(limit),))
+            out = []
+            for r in cur.fetchall():
+                d = dict(r)
+                d["statutes"] = json.loads(d.pop("statutes_json"))
+                d["pii_summary"] = json.loads(d.pop("pii_summary_json"))
+                raw_meta = d.pop("metadata_json", "{}")
+                d["metadata"] = json.loads(raw_meta) if raw_meta else {}
+                out.append(d)
+            return out
+
+    def insert_traffic_log(self, entry: Dict[str, Any]) -> None:
+        ret_until = entry.get("retention_until_utc") or entry.get("retention_until") or _utc_now_iso()
+        with self._lock:
+            try:
+                with self._conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO traffic_logs (event_id, timestamp_utc, timestamp_ict, retention_until_utc, legal_hold, "
+                        "user_id, ou_id, key_prefix, source_ip, endpoint, action, statutes_json, pii_summary_json, provider, "
+                        "model, prompt_tokens, completion_tokens, cost_usd, latency_ms, prev_hash, record_hash, metadata_json) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        (
+                            entry["event_id"], entry["timestamp_utc"], entry["timestamp_ict"],
+                            ret_until, 1 if entry.get("legal_hold") else 0,
+                            entry["user_id"], entry["ou_id"], entry["key_prefix"],
+                            entry["source_ip"], entry["endpoint"], entry["action"],
+                            json.dumps(entry.get("statutes", []), ensure_ascii=False),
+                            json.dumps(entry.get("pii_summary", []), ensure_ascii=False),
+                            entry["provider"], entry["model"], int(entry["prompt_tokens"]),
+                            int(entry["completion_tokens"]), float(entry["cost_usd"]),
+                            float(entry["latency_ms"]), entry["prev_hash"], entry["record_hash"],
+                            json.dumps(entry.get("metadata") or {}, ensure_ascii=False),
+                        ),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def get_last_traffic_hash(self) -> str:
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute("SELECT record_hash FROM traffic_logs ORDER BY seq DESC LIMIT 1")
+            r = cur.fetchone()
+            return str(r["record_hash"]) if r else "GENESIS"
+
+    def insert_model_value_telemetry(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        row = dict(record)
+        row.setdefault("record_id", f"mv-{uuid.uuid4().hex[:12]}")
+        now_dt = datetime.now(timezone.utc)
+        row.setdefault("timestamp_utc", now_dt.isoformat())
+        row.setdefault("date_utc", now_dt.strftime("%Y-%m-%d"))
+        with self._lock:
+            try:
+                with self._conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO model_value_telemetry (record_id, timestamp_utc, date_utc, ou_id, model, provider, tier, "
+                        "task_complexity, quality_score, groundedness_score, first_pass_ok, repaired, succeeded, latency_ms, "
+                        "prompt_tokens, completion_tokens, effective_cost_usd, optimizer_savings_usd, baseline_model, "
+                        "baseline_cost_usd, routing_savings_usd, routing_savings_thb, routing_objective) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        (
+                            row["record_id"], row["timestamp_utc"], row["date_utc"], row["ou_id"], row["model"],
+                            row["provider"], row["tier"], row["task_complexity"], float(row["quality_score"]),
+                            float(row["groundedness_score"]), 1 if row.get("first_pass_ok", True) else 0,
+                            1 if row.get("repaired", False) else 0, 1 if row.get("succeeded", True) else 0,
+                            float(row["latency_ms"]), int(row["prompt_tokens"]), int(row["completion_tokens"]),
+                            float(row["effective_cost_usd"]), float(row.get("optimizer_savings_usd", 0.0)),
+                            row["baseline_model"], float(row["baseline_cost_usd"]), float(row["routing_savings_usd"]),
+                            float(row["routing_savings_thb"]), row["routing_objective"],
+                        ),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return row
+
+    def query_model_value_telemetry(
+        self,
+        since_utc: Optional[str] = None,
+        ou_id: Optional[str] = None,
+        tier: Optional[str] = None,
+        model: Optional[str] = None,
+        limit: int = 5000,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if since_utc:
+            clauses.append("timestamp_utc >= %s")
+            params.append(since_utc)
+        if ou_id:
+            clauses.append("ou_id = %s")
+            params.append(ou_id)
+        if tier:
+            clauses.append("tier = %s")
+            params.append(tier)
+        if model:
+            clauses.append("model = %s")
+            params.append(model)
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(int(limit))
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute(
+                f"SELECT * FROM model_value_telemetry{where_sql} ORDER BY timestamp_utc DESC LIMIT %s",  # nosec B608
+                tuple(params),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+
+def create_gateway_store(
+    db_path: str = "./data/gateway.db",
+    database_url: Optional[str] = None,
+    seed_defaults: bool = True,
+) -> Any:
+    """Return `PostgresGatewayStore` when `GATEWAY_DATABASE_URL` is Postgres, else `SqliteGatewayStore`."""
+    url = (database_url if database_url is not None else os.getenv("GATEWAY_DATABASE_URL", "")).strip()
+    if url.startswith(("postgres://", "postgresql://")):
+        return PostgresGatewayStore(database_url=url, seed_defaults=seed_defaults)
+    return SqliteGatewayStore(db_path=db_path, seed_defaults=seed_defaults)

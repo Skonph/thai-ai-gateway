@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from .canonicalizer import extract_canonical_variants
+
 
 _BUILTIN_INJECTION_PATTERNS = [
     (
@@ -75,9 +77,13 @@ def check_injection_and_blacklist(
     if not text:
         return InjectionCheckResult()
 
-    texts_to_scan = [text]
-    if compliance_policy.get("decode_base64_payloads", True):
-        texts_to_scan.extend(_extract_decoded_base64_texts(text))
+    variants = extract_canonical_variants(
+        text,
+        decode_base64=bool(compliance_policy.get("decode_base64_payloads", True)),
+        decode_url=True,
+        decode_hex=True,
+    )
+    texts_to_scan = [val for val, _ in variants]
 
     blocked = False
     warnings: List[str] = []

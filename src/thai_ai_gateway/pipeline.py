@@ -7,9 +7,11 @@ Connects:
   Hybrid Provider Routing -> Outbound Guard -> FinOps Ledger -> CCA Sec 26 Hash-Chained Log
 """
 
+import asyncio
+import json
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from .audit.traffic_logger import TrafficAuditLogger
 from .compliance.remediation import PolicyRemediationEngine
@@ -19,17 +21,20 @@ from .finops.pricing import PricingCatalog
 from .finops.quota_broker import AuthContext, KeySuspendedError, QuotaBroker
 from .finops.value_engine import ModelValueEngine, VALID_OPTIMIZATION_OBJECTIVES
 from .observability.monitor import ObservabilityMonitor
-from .optimizer.token_optimizer import TokenOptimizer, estimate_tokens
+from .optimizer.token_optimizer import TokenOptimizer, _embed_384, estimate_tokens
 from .quality.prompt_templates import render_prompt_template
 from .quality.quality_gate import QualityGate
 from .routing.ensembler import VALID_ROUTING_STRATEGIES
-from .routing.providers import ProviderResult, route_and_invoke
+from .routing.providers import ProviderResult, aroute_and_invoke, route_and_invoke
 from .routing.resilience import DynamicHealthAdjuster, ModelCircuitBreakerRegistry
 from .security.injection_guard import check_injection_and_blacklist
 from .security.mcp_guard import McpToolGuard
 from .security.pii_engine import scan_and_protect_pii
+from .security.stream_guard import SafetyLookaheadStreamer
 from .security.thai_compliance import apply_takedown_filter, screen_thai_compliance
 from .security.threat_pack_engine import ThreatPackRegistry, ThreatPackResult
+from .storage.postgres_store import create_gateway_store
+from .storage.redis_state import create_rate_limiter, create_semantic_cache
 from .storage.sqlite_store import SqliteGatewayStore
 
 
@@ -44,15 +49,23 @@ class GatewayPipelineError(Exception):
 class GatewayPipeline:
     def __init__(
         self,
-        store: Optional[SqliteGatewayStore] = None,
+        store: Optional[Any] = None,
         db_path: str = "./data/gateway.db",
         provider_invoker: Optional[Callable[..., ProviderResult]] = None,
         threat_packs: Optional[ThreatPackRegistry] = None,
+        rate_limiter: Optional[Any] = None,
+        semantic_cache: Optional[Any] = None,
     ):
-        self.store = store or SqliteGatewayStore(db_path=db_path)
+        self.store = store if store is not None else create_gateway_store(db_path=db_path)
         self.pricing = PricingCatalog()
-        self.broker = QuotaBroker(store=self.store, pricing=self.pricing)
-        self.optimizer = TokenOptimizer()
+        self.broker = QuotaBroker(
+            store=self.store,
+            pricing=self.pricing,
+            rate_limiter=rate_limiter if rate_limiter is not None else create_rate_limiter(),
+        )
+        self.optimizer = TokenOptimizer(
+            cache=semantic_cache if semantic_cache is not None else create_semantic_cache()
+        )
         self.audit = TrafficAuditLogger(store=self.store)
         if threat_packs is not None:
             self.threat_packs = threat_packs
@@ -113,6 +126,8 @@ class GatewayPipeline:
         require_citations: bool = False,
         quality_mode: Optional[str] = None,
         response_schema: Optional[Dict[str, Any]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Optional[Any] = None,
         source_ip: str = "127.0.0.1",
         endpoint: str = "/v1/chat/completions",
     ) -> Dict[str, Any]:
@@ -951,52 +966,532 @@ class GatewayPipeline:
 
         last_sanitized_prompt = next((m["content"] for m in reversed(opt_report.optimized_messages) if m["role"] == "user"), "")
         active_alarms = self.store.list_alarms(status="active", limit=20)
+
+        # Optional OpenAI `tools` / `tool_choice` MCP policy enforcement
+        emitted_tool_calls: List[Dict[str, Any]] = []
+        mcp_tool_checks: List[Dict[str, Any]] = []
+        finish_reason = "stop"
+        if not cache_hit and (getattr(prov_res, "tool_calls", None)):
+            allowed_calls: List[Dict[str, Any]] = []
+            for tc in prov_res.tool_calls:
+                fn = tc.get("function") or {}
+                raw_name = str(fn.get("name") or tc.get("name") or "")
+                if "__" in raw_name:
+                    srv, tname = raw_name.split("__", 1)
+                else:
+                    srv, tname = str(tc.get("server_name") or "openai_tools"), raw_name
+                raw_args = fn.get("arguments", tc.get("arguments", {}))
+                if isinstance(raw_args, str):
+                    try:
+                        parsed_args = json.loads(raw_args) if raw_args.strip() else {}
+                    except json.JSONDecodeError:
+                        parsed_args = {"_raw": raw_args}
+                elif isinstance(raw_args, dict):
+                    parsed_args = raw_args
+                else:
+                    parsed_args = {}
+                dec = self.mcp_guard.authorize_tool_call(
+                    ctx=ctx,
+                    server_name=srv,
+                    tool_name=tname,
+                    arguments=parsed_args,
+                    approval_id=None,  # Never accept model-supplied HITL approval IDs
+                    claimed_roles=None,  # Never trust caller-provided roles
+                    source_ip=source_ip,
+                    endpoint=endpoint,
+                )
+                mcp_tool_checks.append(dec.to_dict())
+                if dec.allowed:
+                    clean_tc = {
+                        "id": str(tc.get("id") or f"call_{uuid.uuid4().hex[:10]}"),
+                        "type": "function",
+                        "function": {
+                            "name": raw_name,
+                            "arguments": json.dumps(dec.sanitized_arguments, ensure_ascii=False),
+                        },
+                    }
+                    allowed_calls.append(clean_tc)
+                elif dec.decision == "pending_approval":
+                    answer = (
+                        f"Tool call '{raw_name}' requires Human-in-the-Loop approval "
+                        f"(approval_id={dec.approval_id})."
+                    )
+                else:
+                    all_warnings.append(f"MCP_TOOL_BLOCKED:{raw_name}")
+                    if "OWASP_LLM06_EXCESSIVE_AGENCY" not in statutes_triggered:
+                        statutes_triggered.append("OWASP_LLM06_EXCESSIVE_AGENCY")
+            if allowed_calls:
+                emitted_tool_calls = allowed_calls
+                finish_reason = "tool_calls"
+
+        assistant_msg: Dict[str, Any] = {"role": "assistant", "content": answer}
+        if emitted_tool_calls:
+            assistant_msg["tool_calls"] = emitted_tool_calls
+
+        gov_payload: Dict[str, Any] = {
+            "action": "ALLOWED",
+            "event_id": evt["event_id"],
+            "user_id": user_id,
+            "ou_id": ou_id,
+            "provider": provider_used,
+            "residency": residency,
+            "pii_findings": pii_findings_summary,
+            "statutes_triggered": statutes_triggered,
+            "warnings": all_warnings,
+            "policy_bundle": policy_bundle_info,
+            "resilience": resilience_info,
+            "value_routing": value_routing_telemetry,
+            "quality": quality_telemetry,
+            "observability": {
+                "quality_score": quality_score,
+                "active_alarms_count": len(active_alarms),
+            },
+            "sanitized_prompt": last_sanitized_prompt,
+            "takedown_suppressed_ids": td_ids,
+            "finops": cost_info,
+            "optimization": {
+                "original_tokens": opt_report.original_tokens,
+                "optimized_tokens": opt_report.optimized_tokens,
+                "tokens_saved": opt_report.tokens_saved,
+                "savings_pct": opt_report.savings_pct,
+                "cache_hit": opt_report.cache_hit,
+                "prompt_cache_checkpoint": opt_report.prompt_cache_checkpoint,
+                "task_complexity": opt_report.task_complexity,
+                "techniques_applied": opt_report.techniques_applied,
+            },
+            "audit_chain": {
+                "record_hash": evt["record_hash"],
+                "retention_until": evt["retention_until"],
+            },
+            "latency_ms": latency_ms,
+        }
+        if mcp_tool_checks:
+            gov_payload["mcp_tool_checks"] = mcp_tool_checks
+        if tools:
+            gov_payload["tools_declared_count"] = len(tools)
+
         return {
             "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
             "object": "chat.completion",
             "model": model_used,
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
+            "choices": [{"index": 0, "message": assistant_msg, "finish_reason": finish_reason}],
             "usage": {
                 "prompt_tokens": p_toks,
                 "completion_tokens": c_toks,
                 "total_tokens": p_toks + c_toks,
             },
+            "governance": gov_payload,
+        }
+
+    async def aprocess_chat(
+        self,
+        authorization_header: str,
+        messages: List[Dict[str, str]],
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """Non-blocking async entry point leveraging `aroute_and_invoke` for concurrent I/O."""
+        # If provider_invoker is a coroutine function, run the upstream call natively async
+        import inspect
+
+        if inspect.iscoroutinefunction(self.provider_invoker):
+            user_text = "\n".join(str(m.get("content", "")) for m in messages) + "\n" + str(kwargs.get("system_prompt") or "")
+            try:
+                ctx = self.broker.authenticate_key(authorization_header)
+            except KeySuspendedError as exc:
+                raise GatewayPipelineError(403, str(exc))
+            if not ctx:
+                raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
+
+            # Full pre-flight quota + custom PII + injection + compliance + threat-pack gate before async invoke
+            est_in = estimate_tokens(user_text)
+            q_res = self.broker.check_preflight_quota(
+                ctx, requested_model=str(kwargs.get("requested_model") or "auto"), estimated_prompt_tokens=est_in
+            )
+            custom_pii = self.store.list_custom_pii_rules()
+            custom_bl = self.store.list_custom_blacklist_rules()
+            comp_pol = self.store.get_policy("compliance_policy")
+            pii_res = scan_and_protect_pii(user_text, self.store.get_policy("pii_policy"), custom_rules=custom_pii)
+            comp_res = screen_thai_compliance(pii_res.transformed_text, comp_pol)
+            inj_res = check_injection_and_blacklist(pii_res.transformed_text, comp_pol, custom_bl)
+            tp_res = self.threat_packs.screen(pii_res.transformed_text, self.store.get_policy("threat_packs_policy"))
+            if (not q_res.allowed) or pii_res.blocked or comp_res.blocked or inj_res.blocked or tp_res.blocked:
+                return await asyncio.to_thread(
+                    self.process_chat,
+                    authorization_header=authorization_header,
+                    messages=messages,
+                    **kwargs,
+                )
+
+            prov_res = await aroute_and_invoke(
+                messages=[{"role": "user", "content": pii_res.transformed_text}],
+                system_prompt=str(kwargs.get("system_prompt") or ""),
+                requested_model=str(kwargs.get("requested_model") or "auto"),
+                requires_thailand_residency=pii_res.requires_thailand_residency,
+                classification=str(kwargs.get("classification") or "general"),
+                temperature=float(kwargs.get("temperature", 0.2)),
+                max_tokens=int(kwargs.get("max_tokens", 700)),
+                custom_invoker=self.provider_invoker,
+                pricing=self.pricing,
+                resilience_policy=self.store.get_policy("resilience_policy"),
+                circuit_breakers=self.circuit_breakers,
+                health_adjuster=self.health_adjuster,
+                monitor=self.monitor,
+                value_routing_policy=self.value_engine.get_policy(),
+                routing_objective=kwargs.get("routing_objective"),
+            )
+            # Never mutate self.provider_invoker under concurrency — run post-processing on a lightweight view
+            scoped = object.__new__(GatewayPipeline)
+            scoped.__dict__.update(self.__dict__)
+            scoped.provider_invoker = lambda *a, **kw: prov_res
+            return scoped.process_chat(
+                authorization_header=authorization_header,
+                messages=messages,
+                **kwargs,
+            )
+
+        return await asyncio.to_thread(
+            self.process_chat,
+            authorization_header=authorization_header,
+            messages=messages,
+            **kwargs,
+        )
+
+    def stream_chat(
+        self,
+        authorization_header: str,
+        messages: List[Dict[str, str]],
+        chunk_size: int = 24,
+        window_chars: int = 96,
+        overlap_chars: int = 32,
+        **kwargs: Any,
+    ) -> Iterator[Dict[str, Any]]:
+        """
+        OpenAI-compatible SSE chunk generator guarded by `SafetyLookaheadStreamer`.
+        Screens streamed deltas *before* emitting bytes and settles FinOps, CCA Sec. 26
+        audit log, and `ModelValueEngine` telemetry deterministically on completion/abort.
+        """
+        t0 = time.perf_counter()
+        stream_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+        try:
+            ctx = self.broker.authenticate_key(authorization_header)
+        except KeySuspendedError as exc:
+            raise GatewayPipelineError(403, str(exc))
+        if not ctx:
+            raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
+
+        all_input_text = "\n".join(str(m.get("content", "")) for m in messages) + "\n" + str(kwargs.get("system_prompt") or "")
+        comp_pol = self.store.get_policy("compliance_policy")
+        pii_pol = self.store.get_policy("pii_policy")
+        tp_pol = self.store.get_policy("threat_packs_policy")
+        custom_pii = self.store.list_custom_pii_rules()
+        custom_bl = self.store.list_custom_blacklist_rules()
+        retention_days = int(comp_pol.get("traffic_log_retention_days", 90))
+        requested_model = str(kwargs.get("requested_model") or "auto")
+        endpoint = str(kwargs.get("endpoint") or "/v1/chat/completions")
+        source_ip = str(kwargs.get("source_ip") or "127.0.0.1")
+
+        # Pre-flight quota/RPM check (no bypass via stream=true)
+        q_res = self.broker.check_preflight_quota(
+            ctx, requested_model=requested_model, estimated_prompt_tokens=estimate_tokens(all_input_text)
+        )
+        if not q_res.allowed:
+            raise GatewayPipelineError(q_res.status_code, q_res.reason)
+
+        # Inbound pre-flight screen across all turns + system prompt
+        pre_pii = scan_and_protect_pii(all_input_text, pii_pol, custom_rules=custom_pii)
+        pre_comp = screen_thai_compliance(pre_pii.transformed_text, comp_pol)
+        pre_inj = check_injection_and_blacklist(pre_pii.transformed_text, comp_pol, custom_bl)
+        pre_tp = self.threat_packs.screen(pre_pii.transformed_text, tp_pol)
+        if pre_pii.blocked or pre_comp.blocked or pre_inj.blocked or pre_tp.blocked:
+            blocked_res = self.process_chat(authorization_header=authorization_header, messages=messages, **kwargs)
+            yield {
+                "id": stream_id,
+                "object": "chat.completion.chunk",
+                "model": blocked_res["model"],
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": blocked_res["choices"][0]["message"]["content"]},
+                        "finish_reason": "content_filter",
+                    }
+                ],
+                "governance": blocked_res["governance"],
+            }
+            return
+
+        # Invoke upstream model (in simulated/non-streaming adapters we chunk the output through the lookahead buffer)
+        prov_res = route_and_invoke(
+            messages=[{"role": "user", "content": pre_pii.transformed_text}],
+            system_prompt=str(kwargs.get("system_prompt") or ""),
+            requested_model=requested_model,
+            requires_thailand_residency=pre_pii.requires_thailand_residency,
+            classification=str(kwargs.get("classification") or "general"),
+            temperature=float(kwargs.get("temperature", 0.2)),
+            max_tokens=int(kwargs.get("max_tokens", 700)),
+            custom_invoker=self.provider_invoker,
+            pricing=self.pricing,
+            resilience_policy=self.store.get_policy("resilience_policy"),
+            circuit_breakers=self.circuit_breakers,
+            health_adjuster=self.health_adjuster,
+            monitor=self.monitor,
+            value_routing_policy=self.value_engine.get_policy(),
+            routing_objective=kwargs.get("routing_objective"),
+        )
+
+        guard = SafetyLookaheadStreamer(
+            pii_policy=pii_pol,
+            compliance_policy=comp_pol,
+            custom_pii_rules=custom_pii,
+            custom_blacklist=custom_bl,
+            threat_packs=self.threat_packs,
+            threat_packs_policy=tp_pol,
+            window_chars=window_chars,
+            overlap_chars=overlap_chars,
+        )
+        raw_text = prov_res.answer or ""
+        halted = False
+        block_reason = ""
+        step = max(8, int(chunk_size))
+        emitted_any = False
+
+        try:
+            for idx in range(0, len(raw_text), step):
+                dec = guard.feed(raw_text[idx : idx + step])
+                if dec.blocked:
+                    halted = True
+                    block_reason = dec.block_reason
+                    yield {
+                        "id": stream_id,
+                        "object": "chat.completion.chunk",
+                        "model": prov_res.model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"content": f"\n[STREAM BLOCKED: {block_reason}]"},
+                                "finish_reason": "content_filter",
+                            }
+                        ],
+                    }
+                    return
+                if dec.emit_text:
+                    delta_obj: Dict[str, Any] = {"content": dec.emit_text}
+                    if not emitted_any:
+                        delta_obj["role"] = "assistant"
+                    emitted_any = True
+                    yield {
+                        "id": stream_id,
+                        "object": "chat.completion.chunk",
+                        "model": prov_res.model,
+                        "choices": [{"index": 0, "delta": delta_obj, "finish_reason": None}],
+                    }
+
+            tail = guard.flush()
+            if tail.blocked:
+                halted = True
+                block_reason = tail.block_reason
+                yield {
+                    "id": stream_id,
+                    "object": "chat.completion.chunk",
+                    "model": prov_res.model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"content": f"\n[STREAM BLOCKED: {block_reason}]"},
+                            "finish_reason": "content_filter",
+                        }
+                    ],
+                }
+                return
+            if tail.emit_text:
+                delta_obj = {"content": tail.emit_text}
+                if not emitted_any:
+                    delta_obj["role"] = "assistant"
+                yield {
+                    "id": stream_id,
+                    "object": "chat.completion.chunk",
+                    "model": prov_res.model,
+                    "choices": [{"index": 0, "delta": delta_obj, "finish_reason": None}],
+                }
+
+            yield {
+                "id": stream_id,
+                "object": "chat.completion.chunk",
+                "model": prov_res.model,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            }
+        finally:
+            lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            cost_info = self.broker.record_usage(
+                ctx=ctx,
+                provider=prov_res.provider,
+                model=prov_res.model,
+                prompt_tokens=prov_res.prompt_tokens,
+                completion_tokens=prov_res.completion_tokens,
+                tokens_saved=0,
+                cache_hit=False,
+            )
+            action = "BLOCKED_OUTPUT_COMPLIANCE" if halted else "ALLOWED"
+            evt = self.audit.log_event(
+                user_id=ctx.user["user_id"],
+                ou_id=ctx.ou["ou_id"],
+                key_prefix=ctx.key_prefix,
+                source_ip=source_ip,
+                endpoint=endpoint,
+                action=action,
+                statutes=guard.statutes,
+                pii_summary=guard.findings,
+                provider=prov_res.provider,
+                model=prov_res.model,
+                prompt_tokens=prov_res.prompt_tokens,
+                completion_tokens=prov_res.completion_tokens,
+                cost_usd=cost_info["cost_usd"],
+                latency_ms=lat_ms,
+                retention_days=retention_days,
+                metadata={"stream": True, "halted_mid_stream": halted, "block_reason": block_reason},
+            )
+            self.value_engine.record_outcome(
+                ou_id=ctx.ou["ou_id"],
+                model=prov_res.model,
+                provider=prov_res.provider,
+                tier=prov_res.tier if prov_res.tier in ("tier1", "tier2") else "tier1",
+                task_complexity="standard",
+                quality_score=0.0 if halted else 0.88,
+                groundedness_score=0.0 if halted else 0.88,
+                first_pass_ok=not halted,
+                repaired=False,
+                succeeded=not halted,
+                latency_ms=lat_ms,
+                prompt_tokens=prov_res.prompt_tokens,
+                completion_tokens=prov_res.completion_tokens,
+                effective_cost_usd=float(cost_info["cost_usd"]),
+                optimizer_savings_usd=0.0,
+                routing_objective=str(kwargs.get("routing_objective") or "balanced_value"),
+            )
+            self.monitor.record_request_outcome(
+                ou_id=ctx.ou["ou_id"],
+                action=action,
+                model=prov_res.model,
+                degraded=False,
+                fallback_used=False,
+                cache_hit=False,
+                cost_usd=cost_info["cost_usd"],
+                tokens_saved=0,
+                ensemble_used=False,
+                ensemble_agreement=None,
+                quality_score=0.0 if halted else 0.88,
+            )
+            if halted:
+                self.remediation.handle_violation(
+                    event=evt,
+                    action=action,
+                    statutes=guard.statutes,
+                    reason=block_reason,
+                    user_id=ctx.user["user_id"],
+                    ou_id=ctx.ou["ou_id"],
+                    key_id=ctx.key_id,
+                    key_prefix=ctx.key_prefix,
+                    endpoint=endpoint,
+                )
+
+    def process_embeddings(
+        self,
+        authorization_header: str,
+        inputs: List[str],
+        model: str = "thai-embed-384-local",
+        source_ip: str = "127.0.0.1",
+        endpoint: str = "/v1/embeddings",
+    ) -> Dict[str, Any]:
+        """OpenAI-compatible 100% Thailand-resident 384-dim embeddings with PDPA & CCA guardrails."""
+        t0 = time.perf_counter()
+        try:
+            ctx = self.broker.authenticate_key(authorization_header)
+        except KeySuspendedError as exc:
+            raise GatewayPipelineError(403, str(exc))
+        if not ctx:
+            raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
+
+        if not inputs:
+            raise GatewayPipelineError(400, "Embedding input list cannot be empty")
+
+        comp_pol = self.store.get_policy("compliance_policy")
+        pii_pol = self.store.get_policy("pii_policy")
+        custom_pii = self.store.list_custom_pii_rules()
+        retention_days = int(comp_pol.get("traffic_log_retention_days", 90))
+        est_tokens = sum(estimate_tokens(t) for t in inputs)
+
+        quota_res = self.broker.check_preflight_quota(ctx, requested_model=model, estimated_prompt_tokens=est_tokens)
+        if not quota_res.allowed:
+            raise GatewayPipelineError(quota_res.status_code, quota_res.reason)
+
+        vectors: List[Dict[str, Any]] = []
+        pii_summary: List[Dict[str, Any]] = []
+        for idx, raw in enumerate(inputs):
+            pii = scan_and_protect_pii(raw, pii_pol, custom_rules=custom_pii)
+            comp = screen_thai_compliance(pii.transformed_text, comp_pol)
+            if pii.blocked or comp.blocked:
+                statutes = list(comp.statutes_triggered) + (["THAI_PDPA_PII_POLICY"] if pii.blocked else [])
+                lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                self.audit.log_event(
+                    user_id=ctx.user["user_id"],
+                    ou_id=ctx.ou["ou_id"],
+                    key_prefix=ctx.key_prefix,
+                    source_ip=source_ip,
+                    endpoint=endpoint,
+                    action="BLOCKED_COMPLIANCE" if comp.blocked else "BLOCKED_PII",
+                    statutes=statutes,
+                    pii_summary=[{"category": f.category, "action": f.action, "count": f.count} for f in pii.findings],
+                    provider="Thai Local Embeddings",
+                    model=model,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cost_usd=0.0,
+                    latency_ms=lat_ms,
+                    retention_days=retention_days,
+                )
+                raise GatewayPipelineError(400, f"Embedding input blocked by gateway policy ({', '.join(statutes)})")
+            for f in pii.findings:
+                pii_summary.append({"category": f.category, "action": f.action, "count": f.count})
+            vectors.append({"object": "embedding", "index": idx, "embedding": _embed_384(pii.transformed_text)})
+
+        lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        cost_info = self.broker.record_usage(
+            ctx=ctx,
+            provider="Thai Local Embeddings (In-VPC)",
+            model=model,
+            prompt_tokens=est_tokens,
+            completion_tokens=0,
+            tokens_saved=0,
+            cache_hit=False,
+        )
+        evt = self.audit.log_event(
+            user_id=ctx.user["user_id"],
+            ou_id=ctx.ou["ou_id"],
+            key_prefix=ctx.key_prefix,
+            source_ip=source_ip,
+            endpoint=endpoint,
+            action="ALLOWED",
+            statutes=[],
+            pii_summary=pii_summary,
+            provider="Thai Local Embeddings (In-VPC)",
+            model=model,
+            prompt_tokens=est_tokens,
+            completion_tokens=0,
+            cost_usd=cost_info["cost_usd"],
+            latency_ms=lat_ms,
+            retention_days=retention_days,
+        )
+        return {
+            "object": "list",
+            "model": model,
+            "data": vectors,
+            "usage": {"prompt_tokens": est_tokens, "total_tokens": est_tokens},
             "governance": {
                 "action": "ALLOWED",
                 "event_id": evt["event_id"],
-                "user_id": user_id,
-                "ou_id": ou_id,
-                "provider": provider_used,
-                "residency": residency,
-                "pii_findings": pii_findings_summary,
-                "statutes_triggered": statutes_triggered,
-                "warnings": all_warnings,
-                "policy_bundle": policy_bundle_info,
-                "resilience": resilience_info,
-                "value_routing": value_routing_telemetry,
-                "quality": quality_telemetry,
-                "observability": {
-                    "quality_score": quality_score,
-                    "active_alarms_count": len(active_alarms),
-                },
-                "sanitized_prompt": last_sanitized_prompt,
-                "takedown_suppressed_ids": td_ids,
-                "finops": cost_info,
-                "optimization": {
-                    "original_tokens": opt_report.original_tokens,
-                    "optimized_tokens": opt_report.optimized_tokens,
-                    "tokens_saved": opt_report.tokens_saved,
-                    "savings_pct": opt_report.savings_pct,
-                    "cache_hit": opt_report.cache_hit,
-                    "prompt_cache_checkpoint": opt_report.prompt_cache_checkpoint,
-                    "task_complexity": opt_report.task_complexity,
-                    "techniques_applied": opt_report.techniques_applied,
-                },
-                "audit_chain": {
-                    "record_hash": evt["record_hash"],
-                    "retention_until": evt["retention_until"],
-                },
-                "latency_ms": latency_ms,
+                "residency": "100% Thailand In-VPC Local Embeddings",
+                "pii_findings": pii_summary,
+                "audit_chain": {"record_hash": evt["record_hash"]},
+                "latency_ms": lat_ms,
             },
         }
 

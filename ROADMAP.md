@@ -8,17 +8,17 @@ This roadmap aligns engineering investment with real enterprise security, compli
 
 ### Sprint 1 — Trust Baseline, DevSecOps CI & A/B Harness
 - [x] `SECURITY.md` CVD policy with transparent safe-harbor note
-- [ ] `ROADMAP.md`, `CONTRIBUTING.md`, `SERVICES.md` commercial entry points
-- [ ] CI & Release supply-chain gates: `gitleaks` secret scan, `bandit` Python SAST, `trivy` container CVE gate, **Sigstore Cosign** keyless GHCR signing, and **SLSA Build Provenance**
-- [ ] Reproducible `benchmarks/` suite (`ab_decision_grounding.py`, `k6_load_test.js`, `promptfooconfig.yaml`)
-- [ ] Dynamic eval-count provenance in GitHub Release notes (no stale hardcoded counts)
+- [x] `ROADMAP.md`, `CONTRIBUTING.md`, `SERVICES.md` commercial entry points
+- [x] CI & Release supply-chain gates: `gitleaks` secret scan, `bandit` Python SAST, `trivy v0.69.3` Cosign-verified container CVE gate, **Sigstore Cosign** keyless GHCR signing, and **SLSA Build Provenance**
+- [x] Reproducible `benchmarks/` suite (`ab_decision_grounding.py`, `k6_load_test.js`, `promptfooconfig.yaml`)
+- [x] Dynamic eval-count provenance in GitHub Release notes (no stale hardcoded counts)
 
 ### Sprint 2 — `thai-ai-gateway v1.4.0` Production Core
-- [ ] Pre-scan **Unicode canonicalizer** (`NFKC`, invisible/ZWSP stripping, Cyrillic/Greek homoglyph folding, bounded-depth URL/Hex/Base64 decode) closing live regex evasion gaps (`25% -> 100%` on A/B benchmark)
-- [ ] Pooled async **`httpx.AsyncClient`** provider & remediation transport with stdlib zero-dep fallback (`30.9×` simulated concurrency lift)
-- [ ] **Drop-in SDK parity:** SSE `stream: true` with sliding safety lookahead buffer, OpenAI `tools`/`tool_choice` passthrough via `McpToolGuard`, `POST /v1/embeddings`, and Anthropic `POST /v1/messages`
-- [ ] **Pluggable distributed state:** `GatewayStoreProtocol`, `RateLimiterProtocol`, and `SemanticCacheProtocol` with optional `pip install thai-ai-gateway[prod]` (`psycopg` + `redis.asyncio`) verified via dual CI matrix (`sqlite` zero-dep + live `postgres:16` / `redis:7`)
-- [ ] Offline eval suite expanded **`68 → 100+` cases**
+- [x] Pre-scan **Unicode canonicalizer** (`NFKC` + Thai Sara Am `U+0E33`, invisible/ZWSP stripping, Cyrillic/Greek homoglyph folding, bounded-depth URL/Hex/Base64 decode) closing live regex evasion gaps (`25% -> 100%` on A/B benchmark)
+- [x] Pooled async **`httpx.AsyncClient`** provider transport with stdlib zero-dep fallback (`30.5×` simulated concurrency lift)
+- [x] **Drop-in SDK parity:** SSE `stream: true` with sliding safety lookahead buffer, OpenAI `tools`/`tool_choice` passthrough via `McpToolGuard`, `POST /v1/embeddings`, and Anthropic `POST /v1/messages`
+- [x] **Pluggable distributed state:** `GatewayStoreProtocol`, `RateLimiterProtocol`, and `SemanticCacheProtocol` with optional `pip install 'thai-ai-gateway[prod]'` (`psycopg` + `redis`) verified via dual CI matrix (`sqlite` zero-dep + live `postgres:16` / `redis:7`)
+- [x] Offline eval suite expanded **`68 → 100` cases** (`100/100 PASS`)
 
 ### Sprints 3–4 — Cross-Repo Unification
 - [ ] Upgrade `Skonph/social-commerce-ai-agent` to `thai-ai-gateway:1.4.0`

@@ -1,0 +1,85 @@
+"""
+Storage, Rate-Limiter & Semantic-Cache Protocols for Pluggable Distributed State.
+
+Zero external dependencies. Keeps SQLite + in-memory as the default single-node
+backend while allowing PostgreSQL (`psycopg`) and Redis (`redis`) to plug in
+cleanly when `GATEWAY_DATABASE_URL` / `GATEWAY_REDIS_URL` are configured.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Protocol, Tuple, runtime_checkable
+
+
+@runtime_checkable
+class RateLimiterProtocol(Protocol):
+    """Multi-replica sliding-window RPM rate limiter contract."""
+
+    def check_and_consume(self, key: str, limit: int) -> Tuple[bool, int]:
+        """Return `(allowed, current_count_in_window)`."""
+        ...
+
+
+@runtime_checkable
+class SemanticCacheProtocol(Protocol):
+    """ACL-isolated exact + semantic response cache contract."""
+
+    def lookup(
+        self,
+        ou_id: str,
+        acl_groups: Optional[List[str]],
+        model_key: str,
+        prompt_text: str,
+        threshold: float = 0.94,
+    ) -> Optional[Dict[str, Any]]:
+        ...
+
+    def put(
+        self,
+        ou_id: str,
+        acl_groups: Optional[List[str]],
+        model_key: str,
+        prompt_text: str,
+        response_text: str,
+        prompt_tokens_saved: int,
+        completion_tokens_saved: int,
+        ttl_seconds: int = 3600,
+    ) -> None:
+        ...
+
+
+@runtime_checkable
+class GatewayStoreProtocol(Protocol):
+    """Core repository contract implemented by `SqliteGatewayStore` and `PostgresGatewayStore`."""
+
+    def close(self) -> None: ...
+    def list_ous(self) -> List[Dict[str, Any]]: ...
+    def get_ou(self, ou_id: str) -> Optional[Dict[str, Any]]: ...
+    def get_user(self, user_id: str) -> Optional[Dict[str, Any]]: ...
+    def get_policy(self, policy_key: str) -> Dict[str, Any]: ...
+    def set_policy(self, policy_key: str, value: Dict[str, Any]) -> Dict[str, Any]: ...
+    def find_virtual_key_by_hash(self, key_hash: str) -> Optional[Dict[str, Any]]: ...
+    def store_virtual_key(
+        self,
+        key_id: str,
+        key_prefix: str,
+        key_hash: str,
+        user_id: str,
+        ou_id: str,
+        label: str,
+    ) -> Dict[str, Any]: ...
+    def get_period_consumption(
+        self, scope_col: str, scope_val: str, date_utc: str, month_utc: str
+    ) -> Dict[str, float]: ...
+    def insert_usage(self, row: Dict[str, Any]) -> None: ...
+    def list_traffic_logs(self, limit: int = 100, asc: bool = False) -> List[Dict[str, Any]]: ...
+    def insert_traffic_log(self, entry: Dict[str, Any]) -> None: ...
+    def insert_model_value_telemetry(self, record: Dict[str, Any]) -> Dict[str, Any]: ...
+    def query_model_value_telemetry(
+        self,
+        since_utc: Optional[str] = None,
+        ou_id: Optional[str] = None,
+        tier: Optional[str] = None,
+        model: Optional[str] = None,
+        limit: int = 5000,
+    ) -> List[Dict[str, Any]]: ...

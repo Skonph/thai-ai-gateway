@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from .canonicalizer import extract_canonical_variants
 from .injection_guard import _extract_decoded_base64_texts
 
 
@@ -278,10 +279,12 @@ class ThreatPackRegistry:
         if not text:
             return result
 
-        candidates: List[Tuple[str, str]] = [(text, "plain")]
-        if (policy or {}).get("decode_base64", True):
-            for decoded in _extract_decoded_base64_texts(text):
-                candidates.append((decoded, "base64"))
+        candidates: List[Tuple[str, str]] = extract_canonical_variants(
+            text,
+            decode_base64=bool((policy or {}).get("decode_base64", True)),
+            decode_url=True,
+            decode_hex=True,
+        )
 
         for pack in self._packs:
             mode = self._effective_mode(pack, policy)

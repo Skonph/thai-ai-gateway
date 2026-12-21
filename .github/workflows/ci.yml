@@ -84,3 +84,49 @@ jobs:
         run: |
           python3 -m pip install bandit==1.9.4
           bandit -r src -ll -ii -q
+
+  distributed-state-integration:
+    name: Distributed State Integration (PostgreSQL 16 + Redis 7)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tgw
+          POSTGRES_PASSWORD: tgw_ci_password
+          POSTGRES_DB: thai_ai_gateway_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install optional prod extras (psycopg + redis)
+        run: python3 -m pip install "psycopg[binary]>=3.2.0" "redis>=5.0.0"
+
+      - name: Run distributed state integration tests
+        env:
+          GATEWAY_DATABASE_URL: postgresql://tgw:tgw_ci_password@127.0.0.1:5432/thai_ai_gateway_ci
+          GATEWAY_REDIS_URL: redis://127.0.0.1:6379/0
+        run: PYTHONPATH=src python3 -m unittest tests/test_distributed_state.py -v

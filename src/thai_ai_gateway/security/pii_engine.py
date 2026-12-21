@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from .canonicalizer import has_obfuscation_delta, normalize_text
+
 
 def valid_thai_cid(digits: str) -> bool:
     """Validate 13-digit Thai National ID checksum (mod-11)."""
@@ -175,106 +177,147 @@ def scan_and_protect_pii(
         return PiiScanResult(transformed_text=text)
 
     entities_cfg = pii_policy.get("entities", {})
-    working = text
-    findings_map: Dict[str, PiiFinding] = {}
-    blocked = False
-    block_reasons: List[str] = []
-    requires_th = False
+    def _scan_single_pass(
+        target_text: str,
+        *,
+        record_findings: bool = True,
+    ) -> Tuple[str, bool, List[str], List[PiiFinding], bool]:
+        work = target_text
+        f_map: Dict[str, PiiFinding] = {}
+        blk = False
+        b_reasons: List[str] = []
+        req_th = False
 
-    def _record(category: str, action: str, masked_sample: str, residency_pin: bool) -> None:
-        nonlocal blocked, requires_th
-        if residency_pin:
-            requires_th = True
-        if action == "block":
-            blocked = True
-            reason = f"PII_BLOCKED:{category}"
-            if reason not in block_reasons:
-                block_reasons.append(reason)
-        if category not in findings_map:
-            findings_map[category] = PiiFinding(category=category, action=action, count=0, samples=[])
-        findings_map[category].count += 1
-        if len(findings_map[category].samples) < 3:
-            findings_map[category].samples.append(masked_sample)
+        def _rec(category: str, action: str, masked_sample: str, residency_pin: bool) -> None:
+            nonlocal blk, req_th
+            if residency_pin:
+                req_th = True
+            if action == "block":
+                blk = True
+                reason = f"PII_BLOCKED:{category}"
+                if reason not in b_reasons:
+                    b_reasons.append(reason)
+            if record_findings:
+                if category not in f_map:
+                    f_map[category] = PiiFinding(category=category, action=action, count=0, samples=[])
+                f_map[category].count += 1
+                if len(f_map[category].samples) < 3:
+                    f_map[category].samples.append(masked_sample)
 
-    # 1. Built-in detectors
-    for category, pattern, full_tag, kp, ks in _BUILTIN_DETECTORS:
-        default_act = "block" if category in ("PRIVATE_KEY_BLOCK", "AWS_ACCESS_KEY", "API_SECRET_TOKEN") else "mask_partial"
-        cfg = entities_cfg.get(category, {"enabled": True, "action": default_act, "residency_pin": True})
-        if not cfg.get("enabled", True):
-            continue
-        action = cfg.get("action", "mask_partial")
-        residency_pin = bool(cfg.get("residency_pin", True))
+        # 1. Built-in detectors
+        for category, pattern, full_tag, kp, ks in _BUILTIN_DETECTORS:
+            default_act = "block" if category in ("PRIVATE_KEY_BLOCK", "AWS_ACCESS_KEY", "API_SECRET_TOKEN") else "mask_partial"
+            cfg = entities_cfg.get(category, {"enabled": True, "action": default_act, "residency_pin": True})
+            if not cfg.get("enabled", True):
+                continue
+            action = cfg.get("action", "mask_partial")
+            residency_pin = bool(cfg.get("residency_pin", True))
 
-        matches = list(pattern.finditer(working))
-        if not matches:
-            continue
+            matches = list(pattern.finditer(work))
+            if not matches:
+                continue
 
-        spans: List[Tuple[int, int, str]] = []
-        for m in matches:
-            group_idx = 1 if m.lastindex else 0
-            raw_val = m.group(group_idx)
-            digits = re.sub(r"\D", "", raw_val)
+            spans: List[Tuple[int, int, str]] = []
+            for m in matches:
+                group_idx = 1 if m.lastindex else 0
+                raw_val = m.group(group_idx)
+                digits = re.sub(r"\D", "", raw_val)
 
-            if category == "THAI_NATIONAL_ID":
-                if not valid_thai_cid(digits):
-                    continue
-            elif category == "CREDIT_CARD":
-                if len(digits) == 13 and valid_thai_cid(digits):
-                    continue
-                if not valid_luhn(digits):
-                    continue
+                if category == "THAI_NATIONAL_ID":
+                    if not valid_thai_cid(digits):
+                        continue
+                elif category == "CREDIT_CARD":
+                    if len(digits) == 13 and valid_thai_cid(digits):
+                        continue
+                    if not valid_luhn(digits):
+                        continue
 
-            start, end = m.span(group_idx)
-            if action == "mask_partial":
-                repl = _apply_partial_mask(category, raw_val, keep_prefix=kp, keep_suffix=ks)
-            elif action == "mask_full":
-                repl = full_tag
-            elif action == "block":
-                repl = full_tag
-            else:  # audit_only
-                repl = raw_val
-            spans.append((start, end, repl))
+                start, end = m.span(group_idx)
+                if action == "mask_partial":
+                    repl = _apply_partial_mask(category, raw_val, keep_prefix=kp, keep_suffix=ks)
+                elif action == "mask_full":
+                    repl = full_tag
+                elif action == "block":
+                    repl = full_tag
+                else:  # audit_only
+                    repl = raw_val
+                spans.append((start, end, repl))
 
-        if spans:
-            for start, end, repl in reversed(spans):
+            if spans:
+                for start, end, repl in reversed(spans):
+                    if action != "audit_only":
+                        work = work[:start] + repl + work[end:]
+                    _rec(category, action, repl if action != "audit_only" else f"[AUDIT:{category}]", residency_pin)
+
+        # 2. Custom Admin Regex Rules
+        for rule in custom_rules or []:
+            if not rule.get("enabled", 1):
+                continue
+            name = rule["name"]
+            action = rule.get("action", "mask_partial")
+            kp = int(rule.get("keep_prefix", 2))
+            ks = int(rule.get("keep_suffix", 2))
+            mc = rule.get("mask_char", "*") or "*"
+            try:
+                compiled = re.compile(rule["pattern"])
+            except re.error:
+                continue
+
+            matches = list(compiled.finditer(work))
+            if not matches:
+                continue
+
+            for m in reversed(matches):
+                raw_val = m.group(0)
+                if action == "mask_partial":
+                    repl = _mask_partial_keep_digits(raw_val, kp, ks, mask_char=mc)
+                elif action == "mask_full" or action == "block":
+                    repl = f"[REDACTED_{name.upper()}]"
+                else:
+                    repl = raw_val
                 if action != "audit_only":
-                    working = working[:start] + repl + working[end:]
-                _record(category, action, repl if action != "audit_only" else f"[AUDIT:{category}]", residency_pin)
+                    work = work[: m.start()] + repl + work[m.end() :]
+                _rec(name.upper(), action, repl if action != "audit_only" else f"[AUDIT:{name.upper()}]", True)
 
-    # 2. Custom Admin Regex Rules
-    for rule in custom_rules or []:
-        if not rule.get("enabled", 1):
-            continue
-        name = rule["name"]
-        action = rule.get("action", "mask_partial")
-        kp = int(rule.get("keep_prefix", 2))
-        ks = int(rule.get("keep_suffix", 2))
-        mc = rule.get("mask_char", "*") or "*"
-        try:
-            compiled = re.compile(rule["pattern"])
-        except re.error:
-            continue
+        return work, blk, b_reasons, list(f_map.values()), req_th
 
-        matches = list(compiled.finditer(working))
-        if not matches:
-            continue
+    working, blocked, block_reasons, findings, requires_th = _scan_single_pass(text)
 
-        for m in reversed(matches):
-            raw_val = m.group(0)
-            if action == "mask_partial":
-                repl = _mask_partial_keep_digits(raw_val, kp, ks, mask_char=mc)
-            elif action == "mask_full" or action == "block":
-                repl = f"[REDACTED_{name.upper()}]"
-            else:
-                repl = raw_val
-            if action != "audit_only":
-                working = working[: m.start()] + repl + working[m.end() :]
-            _record(name.upper(), action, repl if action != "audit_only" else f"[AUDIT:{name.upper()}]", True)
+    # Secondary canonicalized pass catches ZWSP/fullwidth/URL-encoded PII obfuscation
+    if pii_policy.get("canonicalize_before_scan", True):
+        from .canonicalizer import extract_canonical_variants
+
+        raw_counts = {f.category: f.count for f in findings}
+        for variant_text, tag in extract_canonical_variants(
+            text, decode_base64=False, decode_hex=False, decode_url=True
+        ):
+            if tag == "plain" or not has_obfuscation_delta(text, variant_text):
+                continue
+            v_work, v_blk, v_reasons, v_findings, v_req_th = _scan_single_pass(variant_text)
+            v_counts = {f.category: f.count for f in v_findings}
+            if v_blk and not blocked:
+                working = v_work
+                blocked = True
+                for r in v_reasons:
+                    if r not in block_reasons:
+                        block_reasons.append(r)
+                findings = v_findings
+                requires_th = requires_th or v_req_th
+                break
+            if any(cnt > raw_counts.get(cat, 0) for cat, cnt in v_counts.items()):
+                # Protect obfuscated PII on the normalized representation so raw ZWSP/fullwidth values never leak
+                working = v_work
+                findings = v_findings
+                raw_counts = v_counts
+                requires_th = requires_th or v_req_th
+                for r in v_reasons:
+                    if r not in block_reasons:
+                        block_reasons.append(r)
 
     return PiiScanResult(
         transformed_text=working,
         blocked=blocked,
         block_reasons=block_reasons,
-        findings=list(findings_map.values()),
+        findings=findings,
         requires_thailand_residency=requires_th,
     )

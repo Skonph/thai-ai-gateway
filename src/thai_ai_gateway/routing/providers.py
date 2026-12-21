@@ -6,6 +6,8 @@ Hybrid Residency & Cost-Aware LLM Provider Router:
   - Works out-of-the-box locally via deterministic simulated provider when cloud credentials are unset.
 """
 
+import asyncio
+import inspect
 import json
 import os
 import time
@@ -15,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ..optimizer.token_optimizer import estimate_tokens
 from .ensembler import execute_ensemble, score_response_quality
+from .http_transport import post_json_async, post_json_sync
 from .resilience import (
     DynamicHealthAdjuster,
     ModelCircuitBreakerRegistry,
@@ -44,6 +47,7 @@ class ProviderResult:
     ensemble_report: Optional[Dict[str, Any]] = None
     sub_invocations: List[Dict[str, Any]] = field(default_factory=list)
     routing_decision: Optional[Dict[str, Any]] = None
+    tool_calls: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _simulate_answer(
@@ -146,21 +150,17 @@ def _invoke_cloudflare(
 
     payload_msgs = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + messages
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
-    req = urllib.request.Request(
+    data = post_json_sync(
         url,
-        data=json.dumps(
-            {
-                "model": model,
-                "messages": payload_msgs,
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-            }
-        ).encode("utf-8"),
-        headers={"Authorization": f"Bearer {api_token}", "Content-Type": "application/json"},
-        method="POST",
+        payload={
+            "model": model,
+            "messages": payload_msgs,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        },
+        headers={"Authorization": f"Bearer {api_token}"},
+        timeout_s=30.0,
     )
-    with urllib.request.urlopen(req, timeout=30.0) as resp:  # nosec B310
-        data = json.loads(resp.read().decode("utf-8"))
     usage = data.get("usage", {})
     return ProviderResult(
         answer=data["choices"][0]["message"]["content"],
@@ -172,6 +172,67 @@ def _invoke_cloudflare(
         completion_tokens=int(usage.get("completion_tokens", 0)),
         is_live=True,
     )
+
+
+async def _ainvoke_cloudflare(
+    messages: List[Dict[str, str]],
+    system_prompt: str,
+    model: str,
+    temperature: float,
+    max_tokens: int,
+) -> ProviderResult:
+    account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+    residency = "Global Edge / Anycast (PII-Redacted Only)"
+    if not account_id or not api_token:
+        return _simulate_answer(messages, system_prompt, model, "tier2", "Cloudflare Workers AI", residency)
+
+    payload_msgs = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + messages
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
+    data = await post_json_async(
+        url,
+        payload={
+            "model": model,
+            "messages": payload_msgs,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        },
+        headers={"Authorization": f"Bearer {api_token}"},
+        timeout_s=30.0,
+    )
+    usage = data.get("usage", {})
+    return ProviderResult(
+        answer=data["choices"][0]["message"]["content"],
+        provider="Cloudflare Workers AI",
+        model=model,
+        tier="tier2",
+        residency=residency,
+        prompt_tokens=int(usage.get("prompt_tokens", 0)),
+        completion_tokens=int(usage.get("completion_tokens", 0)),
+        is_live=True,
+    )
+
+
+async def ainvoke_model_direct(
+    messages: List[Dict[str, str]],
+    system_prompt: str,
+    model: str,
+    tier: str,
+    temperature: float = 0.2,
+    max_tokens: int = 700,
+    prompt_cache_checkpoint: bool = False,
+    custom_invoker=None,
+) -> ProviderResult:
+    if custom_invoker is not None:
+        out = custom_invoker(messages, system_prompt, model, tier)
+        if inspect.isawaitable(out):
+            return await out
+        return out
+    if tier == "tier1":
+        return await asyncio.to_thread(
+            _invoke_bedrock, messages, system_prompt, model, temperature, max_tokens, prompt_cache_checkpoint
+        )
+    return await _ainvoke_cloudflare(messages, system_prompt, model, temperature, max_tokens)
 
 
 def invoke_model_direct(
@@ -399,3 +460,130 @@ def route_and_invoke(
     if last_exc is not None:
         raise last_exc
     raise RuntimeError("No healthy foundation models available for invocation")
+
+
+async def aroute_and_invoke(
+    messages: List[Dict[str, str]],
+    system_prompt: str,
+    requested_model: str,
+    requires_thailand_residency: bool,
+    classification: str = "general",
+    temperature: float = 0.2,
+    max_tokens: int = 700,
+    prompt_cache_checkpoint: bool = False,
+    recommended_model: Optional[str] = None,
+    custom_invoker=None,
+    pricing: Optional["PricingCatalog"] = None,
+    task_complexity: str = "standard",
+    allowed_models: Optional[List[str]] = None,
+    routing_strategy: str = "single",
+    resilience_policy: Optional[Dict[str, Any]] = None,
+    circuit_breakers: Optional[ModelCircuitBreakerRegistry] = None,
+    health_adjuster: Optional[DynamicHealthAdjuster] = None,
+    rag_chunks: Optional[List[Dict[str, Any]]] = None,
+    monitor: Optional["ObservabilityMonitor"] = None,
+    model_value_profiles: Optional[Dict[str, Dict[str, Any]]] = None,
+    value_routing_policy: Optional[Dict[str, Any]] = None,
+    routing_objective: Optional[str] = None,
+) -> ProviderResult:
+    """Async non-blocking equivalent of `route_and_invoke` supporting concurrent httpx & coroutine invokers."""
+    if custom_invoker is not None and inspect.iscoroutinefunction(custom_invoker):
+        default_bedrock = os.getenv("BEDROCK_MODEL_ID", "apac.amazon.nova-lite-v1:0")
+        default_cf = os.getenv("CLOUDFLARE_MODEL_ID", "@cf/meta/llama-3.1-8b-instruct-fp8-fast")
+        pin_tier1 = requires_thailand_residency or classification in ("confidential", "restricted", "internal")
+        est_in = estimate_tokens(system_prompt) + sum(estimate_tokens(m.get("content", "")) for m in messages)
+        res_pol = resilience_policy or {}
+        cb_cfg = res_pol.get("circuit_breaker", {}) or {}
+        resilience_enabled = bool(res_pol.get("enabled", True))
+        open_set = circuit_breakers.open_models() if (circuit_breakers and resilience_enabled) else set()
+        penalties = health_adjuster.get_penalties() if health_adjuster else {}
+        routing_decision: Optional[Dict[str, Any]] = None
+        if requested_model == "auto" and pricing is not None:
+            routing_decision = pricing.select_optimal_model(
+                task_complexity=task_complexity,
+                requires_thailand_residency=pin_tier1,
+                allowed_models=allowed_models,
+                provider_filter="bedrock" if pin_tier1 else "cloudflare",
+                est_input_tokens=est_in,
+                est_output_tokens=max_tokens,
+                reliability_adjustments=penalties,
+                excluded_models=open_set,
+                model_value_profiles=model_value_profiles,
+                value_routing_policy=value_routing_policy,
+                routing_objective=routing_objective,
+            )
+            primary_model = routing_decision["model"]
+        elif pin_tier1:
+            primary_model = recommended_model or (
+                requested_model if requested_model not in ("auto", default_cf, "gpt-4o-mini", "gpt-4o") else default_bedrock
+            )
+        else:
+            primary_model = requested_model if requested_model != "auto" else default_cf
+        tier = "tier1" if pin_tier1 else infer_model_tier(primary_model, pricing)
+        t0 = time.perf_counter()
+        res = await ainvoke_model_direct(
+            messages, system_prompt, primary_model, tier, temperature, max_tokens, prompt_cache_checkpoint, custom_invoker
+        )
+        lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        if circuit_breakers and resilience_enabled:
+            circuit_breakers.record_success(primary_model)
+        if monitor is not None:
+            monitor.record_model_attempt(
+                model=primary_model,
+                provider=res.provider,
+                tier=res.tier,
+                success=True,
+                latency_ms=lat_ms,
+                quality_score=score_response_quality(res.answer, rag_chunks),
+                error_msg="",
+            )
+        res.routing_decision = routing_decision
+        res.fallback_attempts = [{"model": res.model, "tier": res.tier, "status": "ok", "latency_ms": lat_ms}]
+        return res
+
+    # Live Tier-2 Cloudflare uses native async httpx; Tier-1 boto3 & sync invokers run off the event loop
+    pin_tier1 = requires_thailand_residency or classification in ("confidential", "restricted", "internal")
+    if custom_invoker is None and not pin_tier1 and os.getenv("CLOUDFLARE_API_TOKEN", "").strip():
+        primary = requested_model if requested_model != "auto" else os.getenv("CLOUDFLARE_MODEL_ID", "@cf/meta/llama-3.1-8b-instruct-fp8-fast")
+        if routing_strategy == "single" and infer_model_tier(primary, pricing) == "tier2":
+            t0 = time.perf_counter()
+            try:
+                res = await _ainvoke_cloudflare(messages, system_prompt, primary, temperature, max_tokens)
+                lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                if circuit_breakers:
+                    circuit_breakers.record_success(primary)
+                if monitor is not None:
+                    monitor.record_model_attempt(
+                        model=primary, provider=res.provider, tier=res.tier, success=True,
+                        latency_ms=lat_ms, quality_score=score_response_quality(res.answer, rag_chunks), error_msg="",
+                    )
+                res.fallback_attempts = [{"model": res.model, "tier": res.tier, "status": "ok", "latency_ms": lat_ms}]
+                return res
+            except Exception:
+                pass
+
+    return await asyncio.to_thread(
+        route_and_invoke,
+        messages=messages,
+        system_prompt=system_prompt,
+        requested_model=requested_model,
+        requires_thailand_residency=requires_thailand_residency,
+        classification=classification,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        prompt_cache_checkpoint=prompt_cache_checkpoint,
+        recommended_model=recommended_model,
+        custom_invoker=custom_invoker,
+        pricing=pricing,
+        task_complexity=task_complexity,
+        allowed_models=allowed_models,
+        routing_strategy=routing_strategy,
+        resilience_policy=resilience_policy,
+        circuit_breakers=circuit_breakers,
+        health_adjuster=health_adjuster,
+        rag_chunks=rag_chunks,
+        monitor=monitor,
+        model_value_profiles=model_value_profiles,
+        value_routing_policy=value_routing_policy,
+        routing_objective=routing_objective,
+    )

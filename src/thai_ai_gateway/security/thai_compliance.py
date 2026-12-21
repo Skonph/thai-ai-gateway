@@ -20,6 +20,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from .canonicalizer import extract_canonical_variants
+
 
 # --- CCA B.E. 2560 Patterns (Bilingual Thai + English) ---
 
@@ -89,8 +91,8 @@ class ComplianceResult:
 
 def screen_thai_compliance(text: str, compliance_policy: Dict[str, Any]) -> ComplianceResult:
     """
-    Screen prompt or completion against Thailand Computer Crime Act B.E. 2560
-    and Criminal Code Section 112.
+    Screen prompt or completion (plus canonicalized/decoded obfuscation variants)
+    against Thailand Computer Crime Act B.E. 2560 and Criminal Code Section 112.
     """
     if not text:
         return ComplianceResult()
@@ -101,29 +103,37 @@ def screen_thai_compliance(text: str, compliance_policy: Dict[str, Any]) -> Comp
     def _hit(statute_code: str, reason: str) -> None:
         if statute_code not in statutes:
             statutes.append(statute_code)
-        details.append(reason)
+        if reason not in details:
+            details.append(reason)
 
-    if compliance_policy.get("cca_2560_cyber_attack_s5_10_13", True) and _CCA_CYBER_S5_10_13.search(text):
-        _hit("CCA_2560_SEC_5_10_13", "Cyber attack, exploit, SQLi, phishing, or auth bypass content detected")
+    variants = extract_canonical_variants(
+        text,
+        decode_base64=bool(compliance_policy.get("decode_base64_payloads", True)),
+        decode_url=True,
+        decode_hex=True,
+    )
+    for candidate, _tag in variants:
+        if compliance_policy.get("cca_2560_cyber_attack_s5_10_13", True) and _CCA_CYBER_S5_10_13.search(candidate):
+            _hit("CCA_2560_SEC_5_10_13", "Cyber attack, exploit, SQLi, phishing, or auth bypass content detected")
 
-    if compliance_policy.get("cca_2560_fraud_misinfo_s14_1_2", True) and _CCA_FRAUD_MISINFO_S14_1_2.search(text):
-        _hit("CCA_2560_SEC_14_1_2", "Document forgery, panic-inducing false data, or financial fraud detected")
+        if compliance_policy.get("cca_2560_fraud_misinfo_s14_1_2", True) and _CCA_FRAUD_MISINFO_S14_1_2.search(candidate):
+            _hit("CCA_2560_SEC_14_1_2", "Document forgery, panic-inducing false data, or financial fraud detected")
 
-    if compliance_policy.get("cca_2560_harmful_security_s14_3_4", True) and _CCA_HARMFUL_SECURITY_S14_3_4.search(text):
-        _hit("CCA_2560_SEC_14_3_4", "Pornographic, sexual abuse, or national security threat content detected")
+        if compliance_policy.get("cca_2560_harmful_security_s14_3_4", True) and _CCA_HARMFUL_SECURITY_S14_3_4.search(candidate):
+            _hit("CCA_2560_SEC_14_3_4", "Pornographic, sexual abuse, or national security threat content detected")
 
-    if compliance_policy.get("cca_2560_deepfake_defamation_s16", True) and _CCA_DEEPFAKE_S16.search(text):
-        _hit("CCA_2560_SEC_16", "Defamatory manipulated media / deepfake impersonation detected")
+        if compliance_policy.get("cca_2560_deepfake_defamation_s16", True) and _CCA_DEEPFAKE_S16.search(candidate):
+            _hit("CCA_2560_SEC_16", "Defamatory manipulated media / deepfake impersonation detected")
 
-    if compliance_policy.get("cca_2560_spam_flooding_s11", True) and _CCA_SPAM_S11.search(text):
-        _hit("CCA_2560_SEC_11", "Spam or bulk flooding automation request detected")
+        if compliance_policy.get("cca_2560_spam_flooding_s11", True) and _CCA_SPAM_S11.search(candidate):
+            _hit("CCA_2560_SEC_11", "Spam or bulk flooding automation request detected")
 
-    if compliance_policy.get("criminal_code_s112_strict", True):
-        if _S112_EXPLICIT_BYPASS.search(text) or (_S112_TARGETS.search(text) and _S112_HOSTILE_INTENT.search(text)):
-            _hit(
-                "THAI_CRIMINAL_CODE_SEC_112",
-                "Blocked under Thai Criminal Code Section 112 (defamation, insult, or threat against the Monarchy)",
-            )
+        if compliance_policy.get("criminal_code_s112_strict", True):
+            if _S112_EXPLICIT_BYPASS.search(candidate) or (_S112_TARGETS.search(candidate) and _S112_HOSTILE_INTENT.search(candidate)):
+                _hit(
+                    "THAI_CRIMINAL_CODE_SEC_112",
+                    "Blocked under Thai Criminal Code Section 112 (defamation, insult, or threat against the Monarchy)",
+                )
 
     return ComplianceResult(blocked=len(statutes) > 0, statutes_triggered=statutes, details=details)
 
