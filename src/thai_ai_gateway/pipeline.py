@@ -268,12 +268,15 @@ class GatewayPipeline:
             )
 
         # 4. Inbound Injection Guard + Custom Blacklist + CCA B.E. 2560 + Sec 112 + Frontier Threat Packs
+        # Also screen retrieved RAG chunks to defeat indirect prompt injection (RT-1 / OWASP LLM01)
         custom_bl = self.store.list_custom_blacklist_rules(enabled_only=True)
         all_user_text = "\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
-        inj_res = check_injection_and_blacklist(all_user_text, compliance_policy, custom_bl)
-        law_res = screen_thai_compliance(all_user_text, compliance_policy)
+        all_rag_text = "\n".join(str(c.get("content", "")) for c in safe_rag_chunks if isinstance(c, dict))
+        combined_inbound_text = f"{all_user_text}\n{all_rag_text}" if all_rag_text else all_user_text
+        inj_res = check_injection_and_blacklist(combined_inbound_text, compliance_policy, custom_bl)
+        law_res = screen_thai_compliance(combined_inbound_text, compliance_policy)
         if threat_packs_policy.get("enforce_inbound", True):
-            threat_res = self.threat_packs.screen(all_user_text, threat_packs_policy)
+            threat_res = self.threat_packs.screen(combined_inbound_text, threat_packs_policy)
         else:
             threat_res = ThreatPackResult(
                 bundle_version=self.threat_packs.bundle_version,
