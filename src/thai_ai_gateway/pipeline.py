@@ -219,16 +219,23 @@ class GatewayPipeline:
             )
             raise GatewayPipelineError(quota_res.status_code, quota_res.reason)
 
-        # 3. CCA Section 15 Notice & Takedown Filter
-        notices = self.store.list_takedown_notices(active_only=True)
-        latest_user_msg = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-        td_prompt_blocked, safe_rag_chunks, td_ids = apply_takedown_filter(
-            user_text=latest_user_msg,
+        # 3 & 4. Unified Inbound Preflight Screening (CCA Sec. 15 Takedown + Injection/Blacklist + Thai Law + Frontier Threat Packs)
+        custom_bl = self.store.list_custom_blacklist_rules(enabled_only=True)
+        pre = self._preflight_screen_inbound(
+            messages=messages,
+            system_prompt=system_prompt,
             rag_chunks=rag_chunks,
-            takedown_notices=notices,
-            enabled=compliance_policy.get("cca_2560_notice_takedown_s15", True),
+            compliance_policy=compliance_policy,
+            threat_packs_policy=threat_packs_policy,
+            custom_bl=custom_bl,
         )
-        if td_prompt_blocked:
+        safe_rag_chunks = pre["safe_rag_chunks"]
+        td_ids = pre["td_ids"]
+        inj_res = pre["inj_res"]
+        law_res = pre["law_res"]
+        threat_res = pre["threat_res"]
+
+        if pre["td_prompt_blocked"]:
             latency_ms = round((time.perf_counter() - t0) * 1000, 2)
             td_reason = f"Blocked under CCA B.E. 2560 Section 15 Notice & Takedown ({', '.join(td_ids)})"
             evt = self.audit.log_event(
@@ -265,23 +272,6 @@ class GatewayPipeline:
                 statutes=["CCA_2560_SEC_15_TAKEDOWN"],
                 warnings=quota_res.warnings,
                 remediation=rem,
-            )
-
-        # 4. Inbound Injection Guard + Custom Blacklist + CCA B.E. 2560 + Sec 112 + Frontier Threat Packs
-        # Also screen retrieved RAG chunks to defeat indirect prompt injection (RT-1 / OWASP LLM01)
-        custom_bl = self.store.list_custom_blacklist_rules(enabled_only=True)
-        all_user_text = "\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
-        all_rag_text = "\n".join(str(c.get("content", "")) for c in safe_rag_chunks if isinstance(c, dict))
-        combined_inbound_text = f"{all_user_text}\n{all_rag_text}" if all_rag_text else all_user_text
-        inj_res = check_injection_and_blacklist(combined_inbound_text, compliance_policy, custom_bl)
-        law_res = screen_thai_compliance(combined_inbound_text, compliance_policy)
-        if threat_packs_policy.get("enforce_inbound", True):
-            threat_res = self.threat_packs.screen(combined_inbound_text, threat_packs_policy)
-        else:
-            threat_res = ThreatPackResult(
-                bundle_version=self.threat_packs.bundle_version,
-                bundle_sha256=self.threat_packs.bundle_sha256,
-                pack_versions=self.threat_packs.pack_versions_map(),
             )
 
         statutes_triggered = list(law_res.statutes_triggered)
@@ -1086,6 +1076,69 @@ class GatewayPipeline:
             "governance": gov_payload,
         }
 
+    def _preflight_screen_inbound(
+        self,
+        *,
+        messages: List[Dict[str, str]],
+        system_prompt: str,
+        rag_chunks: Optional[List[Dict[str, Any]]],
+        compliance_policy: Dict[str, Any],
+        threat_packs_policy: Dict[str, Any],
+        custom_bl: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        Canonical inbound security pre-flight shared by `process_chat`, `aprocess_chat`,
+        and `stream_chat` to guarantee sync/async/streaming parity (F-01 / RT-1 / OWASP LLM01).
+        """
+        notices = self.store.list_takedown_notices(active_only=True)
+        latest_user_msg = next(
+            (str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"),
+            "",
+        )
+        td_prompt_blocked, safe_rag_chunks, td_ids = apply_takedown_filter(
+            user_text=latest_user_msg,
+            rag_chunks=rag_chunks,
+            takedown_notices=notices,
+            enabled=compliance_policy.get("cca_2560_notice_takedown_s15", True),
+        )
+
+        # Screen all non-assistant turns (user, system, tool) + system_prompt + filtered RAG chunks
+        parts: List[str] = [
+            str(m.get("content", ""))
+            for m in messages
+            if m.get("role") != "assistant" and m.get("content")
+        ]
+        if system_prompt:
+            parts.append(str(system_prompt))
+        parts.extend(
+            str(c.get("content", ""))
+            for c in safe_rag_chunks
+            if isinstance(c, dict) and c.get("content")
+        )
+        combined_inbound_text = "\n".join(parts)
+
+        inj_res = check_injection_and_blacklist(combined_inbound_text, compliance_policy, custom_bl)
+        law_res = screen_thai_compliance(combined_inbound_text, compliance_policy)
+        if threat_packs_policy.get("enforce_inbound", True):
+            threat_res = self.threat_packs.screen(combined_inbound_text, threat_packs_policy)
+        else:
+            threat_res = ThreatPackResult(
+                bundle_version=self.threat_packs.bundle_version,
+                bundle_sha256=self.threat_packs.bundle_sha256,
+                pack_versions=self.threat_packs.pack_versions_map(),
+            )
+
+        return {
+            "td_prompt_blocked": td_prompt_blocked,
+            "safe_rag_chunks": safe_rag_chunks,
+            "td_ids": td_ids,
+            "combined_inbound_text": combined_inbound_text,
+            "inj_res": inj_res,
+            "law_res": law_res,
+            "threat_res": threat_res,
+            "blocked": bool(td_prompt_blocked or inj_res.blocked or law_res.blocked or threat_res.blocked),
+        }
+
     async def aprocess_chat(
         self,
         authorization_header: str,
@@ -1097,7 +1150,9 @@ class GatewayPipeline:
         import inspect
 
         if inspect.iscoroutinefunction(self.provider_invoker):
-            user_text = "\n".join(str(m.get("content", "")) for m in messages) + "\n" + str(kwargs.get("system_prompt") or "")
+            system_prompt = str(kwargs.get("system_prompt") or "")
+            rag_chunks = kwargs.get("rag_chunks")
+            user_text = "\n".join(str(m.get("content", "")) for m in messages) + "\n" + system_prompt
             try:
                 ctx = self.broker.authenticate_key(authorization_header)
             except KeySuspendedError as exc:
@@ -1105,19 +1160,29 @@ class GatewayPipeline:
             if not ctx:
                 raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
 
-            # Full pre-flight quota + custom PII + injection + compliance + threat-pack gate before async invoke
+            # Full pre-flight quota + custom PII + CCA Sec. 15 takedown + injection + compliance + threat-pack gate
             est_in = estimate_tokens(user_text)
             q_res = self.broker.check_preflight_quota(
                 ctx, requested_model=str(kwargs.get("requested_model") or "auto"), estimated_prompt_tokens=est_in
             )
-            custom_pii = self.store.list_custom_pii_rules()
-            custom_bl = self.store.list_custom_blacklist_rules()
+            custom_pii = self.store.list_custom_pii_rules(enabled_only=True)
+            custom_bl = self.store.list_custom_blacklist_rules(enabled_only=True)
             comp_pol = self.store.get_policy("compliance_policy")
-            pii_res = scan_and_protect_pii(user_text, self.store.get_policy("pii_policy"), custom_rules=custom_pii)
-            comp_res = screen_thai_compliance(pii_res.transformed_text, comp_pol)
-            inj_res = check_injection_and_blacklist(pii_res.transformed_text, comp_pol, custom_bl)
-            tp_res = self.threat_packs.screen(pii_res.transformed_text, self.store.get_policy("threat_packs_policy"))
-            if (not q_res.allowed) or pii_res.blocked or comp_res.blocked or inj_res.blocked or tp_res.blocked:
+            tp_pol = self.store.get_policy("threat_packs_policy")
+            pre = self._preflight_screen_inbound(
+                messages=messages,
+                system_prompt=system_prompt,
+                rag_chunks=rag_chunks,
+                compliance_policy=comp_pol,
+                threat_packs_policy=tp_pol,
+                custom_bl=custom_bl,
+            )
+            pii_res = scan_and_protect_pii(
+                pre["combined_inbound_text"] if pre["combined_inbound_text"] else user_text,
+                self.store.get_policy("pii_policy"),
+                custom_rules=custom_pii,
+            )
+            if (not q_res.allowed) or pii_res.blocked or pre["blocked"]:
                 return await asyncio.to_thread(
                     self.process_chat,
                     authorization_header=authorization_header,
@@ -1125,9 +1190,10 @@ class GatewayPipeline:
                     **kwargs,
                 )
 
+            user_only_pii = scan_and_protect_pii(user_text, self.store.get_policy("pii_policy"), custom_rules=custom_pii)
             prov_res = await aroute_and_invoke(
-                messages=[{"role": "user", "content": pii_res.transformed_text}],
-                system_prompt=str(kwargs.get("system_prompt") or ""),
+                messages=[{"role": "user", "content": user_only_pii.transformed_text}],
+                system_prompt=system_prompt,
                 requested_model=str(kwargs.get("requested_model") or "auto"),
                 requires_thailand_residency=pii_res.requires_thailand_residency,
                 classification=str(kwargs.get("classification") or "general"),
@@ -1182,12 +1248,14 @@ class GatewayPipeline:
         if not ctx:
             raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
 
-        all_input_text = "\n".join(str(m.get("content", "")) for m in messages) + "\n" + str(kwargs.get("system_prompt") or "")
+        system_prompt = str(kwargs.get("system_prompt") or "")
+        rag_chunks = kwargs.get("rag_chunks")
+        all_input_text = "\n".join(str(m.get("content", "")) for m in messages) + "\n" + system_prompt
         comp_pol = self.store.get_policy("compliance_policy")
         pii_pol = self.store.get_policy("pii_policy")
         tp_pol = self.store.get_policy("threat_packs_policy")
-        custom_pii = self.store.list_custom_pii_rules()
-        custom_bl = self.store.list_custom_blacklist_rules()
+        custom_pii = self.store.list_custom_pii_rules(enabled_only=True)
+        custom_bl = self.store.list_custom_blacklist_rules(enabled_only=True)
         retention_days = int(comp_pol.get("traffic_log_retention_days", 90))
         requested_model = str(kwargs.get("requested_model") or "auto")
         endpoint = str(kwargs.get("endpoint") or "/v1/chat/completions")
@@ -1200,12 +1268,21 @@ class GatewayPipeline:
         if not q_res.allowed:
             raise GatewayPipelineError(q_res.status_code, q_res.reason)
 
-        # Inbound pre-flight screen across all turns + system prompt
-        pre_pii = scan_and_protect_pii(all_input_text, pii_pol, custom_rules=custom_pii)
-        pre_comp = screen_thai_compliance(pre_pii.transformed_text, comp_pol)
-        pre_inj = check_injection_and_blacklist(pre_pii.transformed_text, comp_pol, custom_bl)
-        pre_tp = self.threat_packs.screen(pre_pii.transformed_text, tp_pol)
-        if pre_pii.blocked or pre_comp.blocked or pre_inj.blocked or pre_tp.blocked:
+        # Unified inbound pre-flight screen (CCA Sec. 15 takedown + all turns + system_prompt + rag_chunks)
+        pre = self._preflight_screen_inbound(
+            messages=messages,
+            system_prompt=system_prompt,
+            rag_chunks=rag_chunks,
+            compliance_policy=comp_pol,
+            threat_packs_policy=tp_pol,
+            custom_bl=custom_bl,
+        )
+        pre_pii = scan_and_protect_pii(
+            pre["combined_inbound_text"] if pre["combined_inbound_text"] else all_input_text,
+            pii_pol,
+            custom_rules=custom_pii,
+        )
+        if pre_pii.blocked or pre["blocked"]:
             blocked_res = self.process_chat(authorization_header=authorization_header, messages=messages, **kwargs)
             yield {
                 "id": stream_id,
@@ -1222,10 +1299,11 @@ class GatewayPipeline:
             }
             return
 
+        user_only_pii = scan_and_protect_pii(all_input_text, pii_pol, custom_rules=custom_pii)
         # Invoke upstream model (in simulated/non-streaming adapters we chunk the output through the lookahead buffer)
         prov_res = route_and_invoke(
-            messages=[{"role": "user", "content": pre_pii.transformed_text}],
-            system_prompt=str(kwargs.get("system_prompt") or ""),
+            messages=[{"role": "user", "content": user_only_pii.transformed_text}],
+            system_prompt=system_prompt,
             requested_model=requested_model,
             requires_thailand_residency=pre_pii.requires_thailand_residency,
             classification=str(kwargs.get("classification") or "general"),
