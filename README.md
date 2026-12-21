@@ -34,6 +34,11 @@
 - Issue & revoke SHA-256 hashed virtual API keys (`tgw_live_...`) mapped to individual **Users** and **Organizational Units (OUs)**.
 - Pre-flight enforcement of **model allow-lists**, **RPM limits**, **daily/monthly token caps**, and **daily/monthly USD budget caps** (with 80% soft warnings and 429 hard stops).
 - Exact USD + **THB** (`34.5 THB/USD` configurable) ledger tracking by **User**, **OU**, and **Model** + one-click CSV export.
+- **v1.3.0 — AWS AIP-C01 Domain 4 Price-to-Performance Measurement & Value-Driven Auto-Routing (`finops/value_engine.py`):**
+  - Quantifies composite model performance (**Quality 40% + Reliability 25% + First-Pass Yield 20% + Latency Utility 15%**) per USD/THB spent using **Empirical-Bayes prior smoothing** (`prior_smoothing_k: 5`) and **per-tier Pareto frontier classification** (`PARETO_OPTIMAL` vs `DOMINATED`).
+  - Embedded directly into `model="auto"` routing with 4 selectable objectives (`balanced_value` default `perf / cost^0.65`, `max_value_per_dollar`, `min_cost`, `max_quality`), strictly preserving Thailand PDPA Tier-1 residency pinning, OU allow-lists, circuit breakers, and quality floors.
+  - **Business Value Dashboards** (Tab 1 ROI banner + Tab 5 Pareto scatter SVG, daily spend vs. baseline chart, model value leaderboard, per-OU showback, What-If simulator, Prometheus gauges, and Grafana panels 9–10).
+  - New Admin APIs: `GET /v1/admin/finops/value-analytics`, `GET/PUT /v1/admin/policy/value-routing`, `POST /v1/admin/finops/value-simulate`.
 
 ### 4. 5-Stage Quality-Preserving Token Optimizer (`optimizer/token_optimizer.py`)
 1. **ACL-Scoped Exact + Semantic Response Cache:** 384-dim cosine similarity cache strictly isolated by `(ou_id, acl_groups_hash, model)` so cross-group RAG data never leaks (`temperature <= 0.3` only).

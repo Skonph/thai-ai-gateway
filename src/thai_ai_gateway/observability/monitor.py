@@ -79,6 +79,7 @@ class ObservabilityMonitor:
         self._quality_grounded_count: int = 0
         self._citation_violations_total: int = 0
         self.compliance_reports: Optional[Any] = None
+        self.value_engine: Optional[Any] = None
 
     @staticmethod
     def evaluate_response_quality(
@@ -654,6 +655,43 @@ class ObservabilityMonitor:
                     "# HELP thai_ai_gateway_active_takedowns Active CCA Sec. 15 Notice & Takedown quarantine notices",
                     "# TYPE thai_ai_gateway_active_takedowns gauge",
                     f'thai_ai_gateway_active_takedowns {dash["kpis"]["active_takedowns"]}',
+                ]
+            )
+
+        if self.value_engine is not None:
+            v_dash = self.value_engine.get_business_value_analytics(days=30)
+            vk = v_dash["kpis"]
+            lines.extend(
+                [
+                    "# HELP thai_ai_gateway_model_performance_score Composite model performance score (0-1, quality+reliability+first_pass+latency)",
+                    "# TYPE thai_ai_gateway_model_performance_score gauge",
+                ]
+            )
+            for m in v_dash["models"]:
+                lines.append(
+                    f'thai_ai_gateway_model_performance_score{{model="{_prom_escape(m["model"])}",tier="{_prom_escape(m["tier"])}",pareto_status="{_prom_escape(m["pareto_status"])}"}} {m["composite_performance"]}'
+                )
+            lines.extend(
+                [
+                    "# HELP thai_ai_gateway_model_value_per_dollar Price-to-performance ratio (composite performance per $1 of 1k-token equivalent spend)",
+                    "# TYPE thai_ai_gateway_model_value_per_dollar gauge",
+                ]
+            )
+            for m in v_dash["models"]:
+                lines.append(
+                    f'thai_ai_gateway_model_value_per_dollar{{model="{_prom_escape(m["model"])}",tier="{_prom_escape(m["tier"])}",pareto_status="{_prom_escape(m["pareto_status"])}"}} {m["value_per_dollar"]}'
+                )
+            lines.extend(
+                [
+                    "# HELP thai_ai_gateway_business_value_savings_usd_total Quality-gated business value saved over 30d window in USD",
+                    "# TYPE thai_ai_gateway_business_value_savings_usd_total gauge",
+                    f'thai_ai_gateway_business_value_savings_usd_total {vk["total_business_value_saved_usd"]}',
+                    "# HELP thai_ai_gateway_business_value_savings_thb_total Quality-gated business value saved over 30d window in THB",
+                    "# TYPE thai_ai_gateway_business_value_savings_thb_total gauge",
+                    f'thai_ai_gateway_business_value_savings_thb_total {vk["total_business_value_saved_thb"]}',
+                    "# HELP thai_ai_gateway_value_multiplier_vs_baseline Value-per-dollar multiplier delivered vs configured frontier baseline",
+                    "# TYPE thai_ai_gateway_value_multiplier_vs_baseline gauge",
+                    f'thai_ai_gateway_value_multiplier_vs_baseline {vk["value_multiplier_vs_baseline"]}',
                 ]
             )
         return "\n".join(lines) + "\n"

@@ -43,6 +43,7 @@ class ProviderResult:
     fallback_attempts: List[Dict[str, Any]] = field(default_factory=list)
     ensemble_report: Optional[Dict[str, Any]] = None
     sub_invocations: List[Dict[str, Any]] = field(default_factory=list)
+    routing_decision: Optional[Dict[str, Any]] = None
 
 
 def _simulate_answer(
@@ -210,6 +211,9 @@ def route_and_invoke(
     health_adjuster: Optional[DynamicHealthAdjuster] = None,
     rag_chunks: Optional[List[Dict[str, Any]]] = None,
     monitor: Optional["ObservabilityMonitor"] = None,
+    model_value_profiles: Optional[Dict[str, Dict[str, Any]]] = None,
+    value_routing_policy: Optional[Dict[str, Any]] = None,
+    routing_objective: Optional[str] = None,
 ) -> ProviderResult:
     """
     Resilient Residency-Aware LLM Router supporting:
@@ -228,10 +232,11 @@ def route_and_invoke(
     open_set = circuit_breakers.open_models() if (circuit_breakers and resilience_enabled) else set()
     penalties = health_adjuster.get_penalties() if health_adjuster else {}
 
+    routing_decision: Optional[Dict[str, Any]] = None
     pin_tier1 = requires_thailand_residency or classification in ("confidential", "restricted", "internal")
     if pin_tier1:
         if requested_model == "auto" and pricing is not None:
-            primary_model = pricing.select_optimal_model(
+            routing_decision = pricing.select_optimal_model(
                 task_complexity=task_complexity,
                 requires_thailand_residency=True,
                 allowed_models=allowed_models,
@@ -240,7 +245,11 @@ def route_and_invoke(
                 est_output_tokens=max_tokens,
                 reliability_adjustments=penalties,
                 excluded_models=open_set,
-            )["model"]
+                model_value_profiles=model_value_profiles,
+                value_routing_policy=value_routing_policy,
+                routing_objective=routing_objective,
+            )
+            primary_model = routing_decision["model"]
         else:
             primary_model = recommended_model or (
                 requested_model if requested_model not in ("auto", default_cf, "gpt-4o-mini", "gpt-4o") else default_bedrock
@@ -249,7 +258,7 @@ def route_and_invoke(
         primary_model = requested_model
     elif requested_model == "auto":
         if pricing is not None:
-            primary_model = pricing.select_optimal_model(
+            routing_decision = pricing.select_optimal_model(
                 task_complexity=task_complexity,
                 requires_thailand_residency=False,
                 allowed_models=allowed_models,
@@ -258,7 +267,11 @@ def route_and_invoke(
                 est_output_tokens=max_tokens,
                 reliability_adjustments=penalties,
                 excluded_models=open_set,
-            )["model"]
+                model_value_profiles=model_value_profiles,
+                value_routing_policy=value_routing_policy,
+                routing_objective=routing_objective,
+            )
+            primary_model = routing_decision["model"]
         else:
             primary_model = default_cf
     else:
@@ -331,6 +344,7 @@ def route_and_invoke(
             if win_res is not None:
                 win_res.ensemble_report = {k: v for k, v in ens_rep.items() if k != "sub_invocations"}
                 win_res.sub_invocations = ens_rep.get("sub_invocations", [])
+                win_res.routing_decision = routing_decision
                 return win_res
 
     # Single-model invocation + ordered fallback chain + circuit breaker gating
@@ -349,6 +363,7 @@ def route_and_invoke(
             _on_attempt(mid, res.provider, res.tier, True, lat_ms, qual, "")
             attempts.append({"model": res.model, "tier": res.tier, "status": "ok", "latency_ms": lat_ms})
             res.fallback_attempts = attempts
+            res.routing_decision = routing_decision
             return res
         except Exception as exc:
             lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -378,6 +393,7 @@ def route_and_invoke(
             degraded=True,
             degradation_mode=deg["degradation_mode"],
             fallback_attempts=attempts,
+            routing_decision=routing_decision,
         )
 
     if last_exc is not None:

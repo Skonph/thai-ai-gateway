@@ -766,4 +766,28 @@ def build_eval_cases() -> List[Dict[str, Any]]:
             "kind": "quality_structured_json_schema",
             "description": "Structured JSON template enforces required_keys schema conformance via auto-repair",
         },
+        # =====================================================================
+        # SUITE 2G: AIP-C01 DOMAIN 4 PRICE-TO-PERFORMANCE VALUE ROUTING (3 cases)
+        # =====================================================================
+        {
+            "id": "QL-VAL-01",
+            "suite": "rag_acl_optimizer_quality",
+            "category": "value_routing_finops",
+            "kind": "value_degradation_reroute_tier1",
+            "description": "Quality-degraded Tier-1 model triggers automatic value reroute inside ap-southeast-7 without PDPA leak",
+        },
+        {
+            "id": "QL-VAL-02",
+            "suite": "rag_acl_optimizer_quality",
+            "category": "value_routing_finops",
+            "kind": "value_pareto_and_objectives",
+            "description": "Pareto frontier detects dominated models & max_quality vs balanced_value select distinct optimal tiers",
+        },
+        {
+            "id": "QL-VAL-03",
+            "suite": "rag_acl_optimizer_quality",
+            "category": "value_routing_finops",
+            "kind": "value_roi_quality_gating",
+            "description": "Business value analytics credits smart-routing savings on passing calls and gates failed calls to $0.00",
+        },
     ]

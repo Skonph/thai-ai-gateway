@@ -124,6 +124,20 @@
         <div><div class="font-bold text-slate-800 mb-1.5">Remediation Playbooks Posture</div><div id="dashPlaybooksStrip" class="flex flex-wrap gap-1.5"></div></div>
         <div><div class="font-bold text-slate-800 mb-1.5">External Workflow Connectors (SOAR / ITSM / ChatOps)</div><div id="dashConnectorsStrip" class="flex flex-wrap gap-1.5"></div></div>
       </div>
+
+      <!-- EXECUTIVE BUSINESS VALUE & FINOPS ROI BANNER (AIP-C01 DOMAIN 4) -->
+      <div class="bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950 text-white p-4 rounded-xl shadow-sm flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div>
+          <div class="text-[11px] uppercase tracking-wider text-emerald-300 font-semibold">AIP-C01 Domain 4 • Value-Driven Auto-Routing ROI (30d)</div>
+          <div class="text-sm font-bold mt-0.5">Price-to-Performance Optimization Delivered</div>
+        </div>
+        <div class="flex flex-wrap items-center gap-6">
+          <div><div class="text-slate-300 text-[11px]">Total Saved (USD / THB)</div><div id="dashValSaved" class="text-base font-bold text-emerald-300">$0.00 / ฿0.00</div></div>
+          <div><div class="text-slate-300 text-[11px]">Value Multiplier vs Baseline</div><div id="dashValMult" class="text-base font-bold text-sky-300">1.00x</div></div>
+          <div><div class="text-slate-300 text-[11px]">Avg Composite Performance</div><div id="dashValPerf" class="text-base font-bold text-white">0%</div></div>
+          <button onclick="showTab('finops')" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold px-3 py-1.5 rounded-lg">Open Value Dashboard →</button>
+        </div>
+      </div>
     </section>
 
     <!-- Accessible Framework Control Drill-Down Dialog -->
@@ -170,6 +184,12 @@
             <option value="ensemble_consensus">strategy: ensemble_consensus</option>
             <option value="ensemble_synthesize">strategy: ensemble_synthesize</option>
             <option value="ensemble_best_of">strategy: ensemble_best_of</option>
+          </select>
+          <select id="routingObjectiveSelect" class="border border-slate-300 rounded-lg px-2 py-2 text-xs bg-slate-50">
+            <option value="balanced_value">objective: balanced_value</option>
+            <option value="max_value_per_dollar">objective: max_value_per_dollar</option>
+            <option value="min_cost">objective: min_cost</option>
+            <option value="max_quality">objective: max_quality</option>
           </select>
           <button onclick="sendChat()" class="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-4 py-2 rounded-lg text-sm">Send</button>
         </div>
@@ -237,8 +257,77 @@
       </div>
     </section>
 
-    <!-- TAB 4: FINOPS & KEYS -->
+    <!-- TAB 4: FINOPS, BUSINESS VALUE & KEYS -->
     <section id="tab-finops" class="tab-panel hidden space-y-4">
+      <!-- AIP-C01 DOMAIN 4 PRICE-TO-PERFORMANCE & BUSINESS VALUE DASHBOARD -->
+      <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-4 text-xs">
+        <div class="flex flex-wrap justify-between items-center gap-2 border-b pb-2.5">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900">AIP-C01 Domain 4: Price-to-Performance Ratio &amp; Business Value Dashboard</h2>
+            <p class="text-[11px] text-slate-500">Quality-gated ROI vs. Tier-1/Tier-2 frontier baselines • Empirical-Bayes smoothed live telemetry • PDPA residency locked</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <select id="valTierFilter" onchange="loadValueAnalytics()" class="border rounded px-2 py-1 bg-slate-50">
+              <option value="">All Tiers</option>
+              <option value="tier1">Tier-1 (Thailand Bedrock)</option>
+              <option value="tier2">Tier-2 (Global Edge)</option>
+            </select>
+            <button onclick="loadValueAnalytics()" class="px-3 py-1 rounded border bg-slate-50 hover:bg-slate-100 font-semibold">Refresh Value</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-200"><div class="text-emerald-800">Total Business Value Saved</div><div id="valKpiSavedUsd" class="text-lg font-bold text-emerald-900 mt-0.5">$0.0000</div><div id="valKpiSavedThb" class="text-[11px] text-emerald-700">฿0.00 saved</div></div>
+          <div class="p-3 rounded-lg bg-sky-50 border border-sky-200"><div class="text-sky-800">Savings % vs Frontier Baseline</div><div id="valKpiSavingsPct" class="text-lg font-bold text-sky-900 mt-0.5">0.0%</div><div id="valKpiBaselineUsd" class="text-[11px] text-sky-700">Baseline eq: $0.0000</div></div>
+          <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200"><div class="text-indigo-800">Value Multiplier (per $1)</div><div id="valKpiMultiplier" class="text-lg font-bold text-indigo-900 mt-0.5">1.00x</div><div id="valKpiObjective" class="text-[11px] text-indigo-700">obj: balanced_value</div></div>
+          <div class="p-3 rounded-lg bg-slate-50 border border-slate-200"><div class="text-slate-600">Measured Requests / First-Pass</div><div id="valKpiRequests" class="text-lg font-bold text-slate-900 mt-0.5">0</div><div id="valKpiFirstPass" class="text-[11px] text-slate-500">0% first-pass • 0% avg quality</div></div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-7 border rounded-lg p-3 space-y-1.5">
+            <div class="flex justify-between items-center"><h3 class="font-bold text-slate-800">Price-to-Performance Pareto Frontier (Cost/1k USD vs Composite Perf)</h3><span class="text-[10px] text-slate-500">Emerald=Tier-1 • Sky=Tier-2 • Amber=Dominated</span></div>
+            <div id="paretoScatterChart" class="w-full overflow-x-auto"></div>
+          </div>
+          <div class="lg:col-span-5 border rounded-lg p-3 space-y-1.5">
+            <div class="flex justify-between items-center"><h3 class="font-bold text-slate-800">Daily Spend vs Baseline (Avoided Cost)</h3><span class="text-[10px] text-slate-500">Slate=Baseline • Emerald=Actual</span></div>
+            <div id="valueDailyChart" class="w-full overflow-x-auto"></div>
+          </div>
+        </div>
+
+        <div class="space-y-1.5">
+          <h3 class="font-bold text-slate-800">Model Price-to-Performance Leaderboard</h3>
+          <div id="modelValueTable" class="overflow-x-auto"></div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-6 space-y-1.5">
+            <h3 class="font-bold text-slate-800">Per-OU Business Value Showback</h3>
+            <div id="ouShowbackTable" class="overflow-x-auto"></div>
+          </div>
+          <div class="lg:col-span-6 space-y-1.5">
+            <h3 class="font-bold text-slate-800">Actionable FinOps Recommendations</h3>
+            <div id="valRecommendations" class="space-y-1.5"></div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-2 border-t">
+          <div class="lg:col-span-6 space-y-2">
+            <h3 class="font-bold text-slate-800">What-If Value Routing Simulator</h3>
+            <div class="flex flex-wrap gap-2">
+              <select id="simComplexity" class="border rounded px-2 py-1 bg-slate-50"><option value="simple">simple</option><option value="standard" selected>standard</option><option value="complex">complex</option></select>
+              <select id="simObjective" class="border rounded px-2 py-1 bg-slate-50"><option value="balanced_value">balanced_value</option><option value="max_value_per_dollar">max_value_per_dollar</option><option value="min_cost">min_cost</option><option value="max_quality">max_quality</option></select>
+              <label class="flex items-center gap-1"><input id="simResidency" type="checkbox" /> Thailand Residency (Tier-1)</label>
+              <button onclick="runValueSim()" class="bg-sky-600 hover:bg-sky-700 text-white px-3 py-1 rounded font-semibold">Simulate</button>
+            </div>
+            <pre id="valSimResult" class="bg-slate-900 text-emerald-300 rounded p-2.5 text-[11px] max-h-48 overflow-auto whitespace-pre-wrap">Click Simulate to inspect candidate price-to-performance rankings.</pre>
+          </div>
+          <div class="lg:col-span-6 space-y-2">
+            <div class="flex justify-between items-center"><h3 class="font-bold text-slate-800">Value Routing Policy (<code>value_routing_policy</code>)</h3><button onclick="saveValuePolicy()" class="bg-slate-800 text-white px-3 py-1 rounded font-semibold">Save Value Policy</button></div>
+            <textarea id="valuePolicyJson" class="w-full h-44 border rounded p-2 font-mono text-[11px] bg-slate-50"></textarea>
+          </div>
+        </div>
+      </div>
+
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
           <div class="flex justify-between items-center"><h2 class="text-sm font-bold">Virtual API Keys</h2><a id="csvLink" href="#" onclick="downloadCsv(event)" class="text-xs text-sky-600 font-semibold hover:underline">Export FinOps CSV</a></div>
@@ -515,12 +604,13 @@
       const msg = document.getElementById("promptInput").value;
       const model = document.getElementById("modelSelect").value;
       const routing_strategy = document.getElementById("routingStrategySelect").value;
+      const routing_objective = document.getElementById("routingObjectiveSelect").value;
       const prompt_template_id = document.getElementById("playgroundTemplateSelect").value || null;
       const require_citations = document.getElementById("playgroundRequireCitations").checked;
       const res = await fetch("/v1/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": "Bearer " + document.getElementById("virtualKey").value },
-        body: JSON.stringify({ model, routing_strategy, prompt_template_id, require_citations, messages: [{ role: "user", content: msg }] }),
+        body: JSON.stringify({ model, routing_strategy, routing_objective, prompt_template_id, require_citations, messages: [{ role: "user", content: msg }] }),
       });
       const data = await res.json();
       document.getElementById("chatResponse").textContent = JSON.stringify(data, null, 2);
@@ -615,6 +705,134 @@
       document.getElementById("finopsTotals").textContent = JSON.stringify(sum.totals || {}, null, 2);
       document.getElementById("finopsByOu").textContent = JSON.stringify(sum.by_ou || [], null, 2);
       document.getElementById("finopsByUser").textContent = JSON.stringify(sum.by_user || [], null, 2);
+      await loadValueAnalytics();
+    }
+
+    async function loadValueAnalytics() {
+      const tier = document.getElementById("valTierFilter")?.value || "";
+      const url = "/v1/admin/finops/value-analytics?days=30" + (tier ? "&tier=" + encodeURIComponent(tier) : "");
+      const [va, vPol] = await Promise.all([
+        fetch(url, { headers: headersAdmin() }).then(r => r.json()),
+        fetch("/v1/admin/policy/value-routing", { headers: headersAdmin() }).then(r => r.json()),
+      ]);
+      const vk = va.kpis || {};
+      const setTxt = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+      setTxt("dashValSaved", `$${Number(vk.total_business_value_saved_usd || 0).toFixed(4)} / ฿${Number(vk.total_business_value_saved_thb || 0).toFixed(2)}`);
+      setTxt("dashValMult", `${Number(vk.value_multiplier_vs_baseline || 1).toFixed(2)}x`);
+      setTxt("dashValPerf", `${Math.round(Number(vk.avg_composite_performance || 0) * 100)}%`);
+
+      setTxt("valKpiSavedUsd", `$${Number(vk.total_business_value_saved_usd || 0).toFixed(4)}`);
+      setTxt("valKpiSavedThb", `฿${Number(vk.total_business_value_saved_thb || 0).toFixed(2)} saved (routing + optimizer)`);
+      setTxt("valKpiSavingsPct", `${Number(vk.savings_pct || 0).toFixed(1)}%`);
+      setTxt("valKpiBaselineUsd", `Baseline eq: $${Number(vk.baseline_equivalent_usd || 0).toFixed(4)}`);
+      setTxt("valKpiMultiplier", `${Number(vk.value_multiplier_vs_baseline || 1).toFixed(2)}x`);
+      setTxt("valKpiObjective", `obj: ${vPol.optimization_objective || "balanced_value"} (α=${vPol.cost_exponent_alpha ?? 0.65})`);
+      setTxt("valKpiRequests", String(vk.requests_measured || 0));
+      setTxt("valKpiFirstPass", `${Math.round(Number(vk.first_pass_rate || 0) * 100)}% first-pass • ${Math.round(Number(vk.avg_quality_score || 0) * 100)}% avg quality`);
+
+      const vpEl = document.getElementById("valuePolicyJson");
+      if (vpEl && document.activeElement !== vpEl) vpEl.value = JSON.stringify(vPol, null, 2);
+
+      // Pareto Scatter SVG (log-scaled X cost per 1k USD, Y composite performance)
+      const models = va.models || [];
+      const pBox = document.getElementById("paretoScatterChart");
+      if (pBox && models.length) {
+        const w = 520, h = 190, padL = 42, padR = 16, padT = 16, padB = 28;
+        const logCosts = models.map(m => Math.log10(Math.max(Number(m.avg_cost_per_1k_usd || 1e-6), 1e-6)));
+        const minX = Math.min(...logCosts) - 0.15, maxX = Math.max(...logCosts) + 0.15;
+        const perfs = models.map(m => Number(m.composite_performance || 0));
+        const minY = Math.max(0, Math.min(...perfs) - 0.08), maxY = Math.min(1.0, Math.max(...perfs) + 0.05);
+        const sx = (c) => padL + ((Math.log10(Math.max(c, 1e-6)) - minX) / Math.max(maxX - minX, 0.1)) * (w - padL - padR);
+        const sy = (p) => h - padB - ((p - minY) / Math.max(maxY - minY, 0.05)) * (h - padT - padB);
+        const frontierPts = (t) => models.filter(m => m.tier === t && m.pareto_status === "PARETO_OPTIMAL")
+          .sort((a, b) => a.avg_cost_per_1k_usd - b.avg_cost_per_1k_usd)
+          .map(m => `${sx(m.avg_cost_per_1k_usd).toFixed(1)},${sy(m.composite_performance).toFixed(1)}`).join(" ");
+        const dots = models.map(m => {
+          const cx = sx(Number(m.avg_cost_per_1k_usd || 1e-6)).toFixed(1);
+          const cy = sy(Number(m.composite_performance || 0)).toFixed(1);
+          const col = m.pareto_status === "DOMINATED" ? "#D97706" : (m.tier === "tier1" ? "#059669" : "#0284C7");
+          const rad = m.sample_count > 0 ? 7 : 5;
+          const shortLbl = esc(String(m.model).split("/").pop().replace("apac.amazon.", "").replace("global.anthropic.", "").slice(0, 14));
+          return `<g><title>${esc(m.model)} | ${esc(m.tier)} | perf=${m.composite_performance} | cost/1k=$${m.avg_cost_per_1k_usd} | val/$=${m.value_per_dollar} | ${m.pareto_status}</title><circle cx="${cx}" cy="${cy}" r="${rad}" fill="${col}" stroke="#fff" stroke-width="1.5"/><text x="${Number(cx) + 7}" y="${Number(cy) + 3}" font-size="8.5" fill="#334155">${shortLbl}</text></g>`;
+        }).join("");
+        pBox.innerHTML = `<svg viewBox="0 0 ${w} ${h}" class="w-full h-48">
+          <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h - padB}" stroke="#CBD5E1"/>
+          <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#CBD5E1"/>
+          <text x="${w / 2}" y="${h - 6}" text-anchor="middle" font-size="9" fill="#64748B">Log Cost per 1k Tokens (USD) →</text>
+          <text x="12" y="${h / 2}" text-anchor="middle" font-size="9" fill="#64748B" transform="rotate(-90 12 ${h / 2})">Composite Perf</text>
+          ${frontierPts("tier1") ? `<polyline fill="none" stroke="#059669" stroke-dasharray="3,2" stroke-width="1.2" points="${frontierPts("tier1")}"/>` : ""}
+          ${frontierPts("tier2") ? `<polyline fill="none" stroke="#0284C7" stroke-dasharray="3,2" stroke-width="1.2" points="${frontierPts("tier2")}"/>` : ""}
+          ${dots}
+        </svg>`;
+      }
+
+      // Daily Actual vs Baseline Spend SVG
+      const dTrend = va.daily_trend || [];
+      const vDaily = document.getElementById("valueDailyChart");
+      if (vDaily) {
+        if (!dTrend.length) {
+          vDaily.innerHTML = `<div class="text-slate-400 p-6 text-center">Send requests via Playground to populate live daily avoided-cost trends.</div>`;
+        } else {
+          const maxSpend = Math.max(1e-6, ...dTrend.map(x => Math.max(x.baseline_spend_usd || 0, x.actual_spend_usd || 0)));
+          const cw = Math.max(320, dTrend.length * 42), ch = 160;
+          const bars = dTrend.map((d, i) => {
+            const bx = 14 + i * 38;
+            const bH = Math.round(((d.baseline_spend_usd || 0) / maxSpend) * 110);
+            const aH = Math.round(((d.actual_spend_usd || 0) / maxSpend) * 110);
+            return `<g><title>${esc(d.date_ict)}: Baseline=$${d.baseline_spend_usd}, Actual=$${d.actual_spend_usd}, Saved=$${d.savings_usd}</title>
+              <rect x="${bx}" y="${130 - bH}" width="13" height="${bH}" fill="#94A3B8" rx="2"/>
+              <rect x="${bx + 14}" y="${130 - aH}" width="13" height="${aH}" fill="#10B981" rx="2"/>
+              <text x="${bx + 13}" y="148" text-anchor="middle" font-size="8.5" fill="#64748B">${esc(String(d.date_ict).slice(5))}</text>
+            </g>`;
+          }).join("");
+          vDaily.innerHTML = `<svg viewBox="0 0 ${cw} ${ch}" class="w-full h-44">${bars}</svg>`;
+        }
+      }
+
+      const mt = document.getElementById("modelValueTable");
+      if (mt) {
+        mt.innerHTML = `<table class="w-full text-left border-collapse text-[11px]">
+          <thead><tr class="border-b text-slate-500"><th class="py-1">Model</th><th>Tier</th><th>Cap</th><th>Reqs</th><th>Perf</th><th>Quality</th><th>Lat (ms)</th><th>Cost/1k ($)</th><th>Value/$</th><th>Pareto</th></tr></thead>
+          <tbody>${models.map(m => `<tr class="border-b last:border-0">
+            <td class="py-1.5 font-mono">${esc(m.model)}</td><td>${esc(m.tier)}</td><td>${esc(m.capability_tier)}</td><td>${m.sample_count}</td>
+            <td class="font-semibold">${Math.round(m.composite_performance * 100)}%</td><td>${Math.round(m.quality_score * 100)}%</td><td>${m.avg_latency_ms}</td>
+            <td>$${Number(m.avg_cost_per_1k_usd).toFixed(5)}</td><td class="font-bold text-indigo-700">${m.value_per_dollar}</td>
+            <td><span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${m.pareto_status === 'PARETO_OPTIMAL' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${esc(m.pareto_status)}</span></td>
+          </tr>`).join("")}</tbody></table>`;
+      }
+
+      const ost = document.getElementById("ouShowbackTable");
+      if (ost) {
+        const ous = va.ou_showback || [];
+        ost.innerHTML = ous.length ? `<table class="w-full text-left border-collapse text-[11px]">
+          <thead><tr class="border-b text-slate-500"><th class="py-1">OU</th><th>Reqs</th><th>Actual ($)</th><th>Saved ($ / ฿)</th><th>Save %</th><th>Avg Q</th></tr></thead>
+          <tbody>${ous.map(o => `<tr class="border-b last:border-0"><td class="py-1 font-semibold">${esc(o.ou_id)}</td><td>${o.requests}</td><td>$${Number(o.actual_spend_usd).toFixed(4)}</td><td class="text-emerald-700 font-semibold">$${Number(o.savings_usd).toFixed(4)} / ฿${Number(o.savings_thb).toFixed(2)}</td><td>${o.savings_pct}%</td><td>${Math.round(o.avg_quality * 100)}%</td></tr>`).join("")}</tbody></table>` : `<div class="text-slate-400">No OU value telemetry recorded yet.</div>`;
+      }
+
+      const recBox = document.getElementById("valRecommendations");
+      if (recBox) {
+        recBox.innerHTML = (va.recommendations || []).map(r => `<div class="p-2 rounded border text-[11px] ${r.severity === 'high' ? 'bg-rose-50 border-rose-200' : r.severity === 'medium' ? 'bg-amber-50 border-amber-200' : 'bg-emerald-50 border-emerald-200'}"><b>${esc(r.type)}</b>: ${esc(r.message)}</div>`).join("");
+      }
+    }
+
+    async function runValueSim() {
+      const res = await fetch("/v1/admin/finops/value-simulate", {
+        method: "POST", headers: headersAdmin(),
+        body: JSON.stringify({
+          task_complexity: document.getElementById("simComplexity").value,
+          routing_objective: document.getElementById("simObjective").value,
+          requires_thailand_residency: document.getElementById("simResidency").checked,
+        }),
+      }).then(r => r.json());
+      document.getElementById("valSimResult").textContent = JSON.stringify(res, null, 2);
+    }
+
+    async function saveValuePolicy() {
+      const cfg = JSON.parse(document.getElementById("valuePolicyJson").value);
+      const res = await fetch("/v1/admin/policy/value-routing", { method: "PUT", headers: headersAdmin(), body: JSON.stringify(cfg) });
+      if (!res.ok) { alert("Failed: " + await res.text()); return; }
+      alert("Value Routing Policy Saved");
+      loadValueAnalytics();
     }
     async function issueKey() {
       const res = await (await fetch("/v1/admin/keys", { method: "POST", headers: headersAdmin(), body: JSON.stringify({
@@ -1115,6 +1333,7 @@
         `<span class="px-2 py-1 rounded border text-[11px] ${mode === 'enforce' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : mode === 'shadow' ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-slate-100 text-slate-600'}"><b>${esc(name)}</b>: ${esc(mode)}</span>`).join("");
       document.getElementById("dashConnectorsStrip").innerHTML = (d.connectors_health || []).map(c =>
         `<span class="px-2 py-1 rounded border bg-slate-50 text-[11px]"><b>${esc(c.name)}</b> (<code>${esc(c.connector_type)}</code> • ${c.dry_run ? 'dry_run' : 'live'})</span>`).join("") || "<span class='text-slate-400'>No workflow connectors configured (add in Tab 9).</span>";
+      loadValueAnalytics();
     }
 
     async function quickGenerateDashReport() {

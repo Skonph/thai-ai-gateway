@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from ..compliance.remediation import VALID_CONNECTOR_TYPES
 from ..compliance.reporting import ComplianceReportGenerator
+from ..finops.value_engine import VALID_OPTIMIZATION_OBJECTIVES
 from ..pipeline import GatewayPipeline
 from ..quality.prompt_templates import render_prompt_template
 from ..security.threat_pack_engine import ThreatPackError, VALID_PACK_MODES
@@ -175,6 +176,15 @@ class PromptTemplateRenderIn(BaseModel):
     require_citations: bool = True
 
 
+class ValueSimulateIn(BaseModel):
+    task_complexity: str = "standard"
+    requires_thailand_residency: bool = False
+    allowed_models: Optional[List[str]] = None
+    est_input_tokens: int = 800
+    est_output_tokens: int = 400
+    routing_objective: Optional[str] = None
+
+
 def create_admin_router(pipeline: GatewayPipeline) -> APIRouter:
     router = APIRouter(prefix="/v1/admin", dependencies=[Depends(require_admin_key)])
 
@@ -284,6 +294,41 @@ def create_admin_router(pipeline: GatewayPipeline) -> APIRouter:
     def finops_export_csv() -> PlainTextResponse:
         csv_text = pipeline.broker.export_finops_csv()
         return PlainTextResponse(content=csv_text, media_type="text/csv")
+
+    # --- AIP-C01 Domain 4: Price-to-Performance Measurement & Value-Driven Auto-Routing ---
+    @router.get("/finops/value-analytics")
+    def finops_value_analytics(
+        days: int = 30,
+        ou_id: Optional[str] = None,
+        tier: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return pipeline.value_engine.get_business_value_analytics(
+            days=days,
+            ou_id=(ou_id or None),
+            tier=(tier or None),
+        )
+
+    @router.get("/policy/value-routing")
+    def get_value_routing_policy() -> Dict[str, Any]:
+        return pipeline.value_engine.get_policy()
+
+    @router.put("/policy/value-routing")
+    def update_value_routing_policy(body: Dict[str, Any]) -> Dict[str, Any]:
+        obj = str(body.get("optimization_objective", "balanced_value")).strip().lower()
+        if obj not in VALID_OPTIMIZATION_OBJECTIVES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"optimization_objective must be one of {VALID_OPTIMIZATION_OBJECTIVES}",
+            )
+        body["optimization_objective"] = obj
+        return pipeline.store.set_policy("value_routing_policy", body)
+
+    @router.post("/finops/value-simulate")
+    def simulate_value_routing(body: ValueSimulateIn) -> Dict[str, Any]:
+        try:
+            return pipeline.value_engine.simulate_routing(**body.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     # --- Token Optimizer Config ---
     @router.get("/optimizer/config")

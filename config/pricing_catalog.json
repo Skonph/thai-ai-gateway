@@ -7,6 +7,8 @@
       "residency": "thailand_apac",
       "capability_tier": "simple",
       "reliability_score": 0.90,
+      "baseline_quality_score": 0.80,
+      "baseline_latency_ms": 450,
       "input_per_1m_usd": 0.035,
       "output_per_1m_usd": 0.14
     },
@@ -16,6 +18,8 @@
       "residency": "thailand_apac",
       "capability_tier": "standard",
       "reliability_score": 0.93,
+      "baseline_quality_score": 0.86,
+      "baseline_latency_ms": 650,
       "input_per_1m_usd": 0.06,
       "output_per_1m_usd": 0.24
     },
@@ -25,6 +29,8 @@
       "residency": "thailand_apac",
       "capability_tier": "complex",
       "reliability_score": 0.96,
+      "baseline_quality_score": 0.92,
+      "baseline_latency_ms": 1200,
       "input_per_1m_usd": 0.80,
       "output_per_1m_usd": 3.20
     },
@@ -34,6 +40,8 @@
       "residency": "thailand_apac",
       "capability_tier": "standard",
       "reliability_score": 0.95,
+      "baseline_quality_score": 0.91,
+      "baseline_latency_ms": 850,
       "input_per_1m_usd": 0.80,
       "output_per_1m_usd": 4.00
     },
@@ -43,6 +51,8 @@
       "residency": "thailand_apac",
       "capability_tier": "complex",
       "reliability_score": 0.98,
+      "baseline_quality_score": 0.96,
+      "baseline_latency_ms": 1700,
       "input_per_1m_usd": 3.00,
       "output_per_1m_usd": 15.00
     },
@@ -52,6 +62,8 @@
       "residency": "global_edge",
       "capability_tier": "standard",
       "reliability_score": 0.88,
+      "baseline_quality_score": 0.82,
+      "baseline_latency_ms": 350,
       "input_per_1m_usd": 0.045,
       "output_per_1m_usd": 0.384
     },
@@ -61,6 +73,8 @@
       "residency": "global_edge",
       "capability_tier": "standard",
       "reliability_score": 0.85,
+      "baseline_quality_score": 0.81,
+      "baseline_latency_ms": 650,
       "input_per_1m_usd": 0.282,
       "output_per_1m_usd": 0.827
     },
@@ -70,6 +84,8 @@
       "residency": "global_edge",
       "capability_tier": "complex",
       "reliability_score": 0.92,
+      "baseline_quality_score": 0.90,
+      "baseline_latency_ms": 950,
       "input_per_1m_usd": 0.293,
       "output_per_1m_usd": 2.253
     },
@@ -79,6 +95,8 @@
       "residency": "global_edge",
       "capability_tier": "standard",
       "reliability_score": 0.92,
+      "baseline_quality_score": 0.88,
+      "baseline_latency_ms": 700,
       "input_per_1m_usd": 0.15,
       "output_per_1m_usd": 0.60
     },
@@ -88,6 +106,8 @@
       "residency": "global_edge",
       "capability_tier": "complex",
       "reliability_score": 0.97,
+      "baseline_quality_score": 0.95,
+      "baseline_latency_ms": 1500,
       "input_per_1m_usd": 2.50,
       "output_per_1m_usd": 10.00
     }

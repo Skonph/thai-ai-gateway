@@ -309,6 +309,33 @@ class SqliteGatewayStore:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS model_value_telemetry (
+                id TEXT PRIMARY KEY,
+                timestamp_utc TEXT NOT NULL,
+                date_ict TEXT NOT NULL,
+                ou_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                tier TEXT NOT NULL,
+                task_complexity TEXT NOT NULL,
+                quality_score REAL NOT NULL,
+                groundedness_score REAL NOT NULL,
+                first_pass_ok INTEGER NOT NULL,
+                repaired INTEGER NOT NULL,
+                succeeded INTEGER NOT NULL,
+                latency_ms REAL NOT NULL,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                effective_cost_usd REAL NOT NULL,
+                baseline_model TEXT NOT NULL,
+                baseline_cost_usd REAL NOT NULL,
+                routing_savings_usd REAL NOT NULL,
+                optimizer_savings_usd REAL NOT NULL DEFAULT 0.0,
+                routing_objective TEXT NOT NULL DEFAULT 'balanced_value'
+            );
+            CREATE INDEX IF NOT EXISTS idx_mvt_model_time ON model_value_telemetry(model, timestamp_utc);
+            CREATE INDEX IF NOT EXISTS idx_mvt_date_ou ON model_value_telemetry(date_ict, ou_id);
             """
         )
         # Forward-migrate existing DBs
@@ -339,6 +366,7 @@ class SqliteGatewayStore:
             "remediation_policy",
             "compliance_reporting_policy",
             "quality_policy",
+            "value_routing_policy",
         ):
             existing = self._conn.execute(
                 "SELECT 1 FROM policy_config WHERE policy_key = ?", (key,)
@@ -1876,3 +1904,133 @@ class SqliteGatewayStore:
             cur = self._conn.execute("DELETE FROM prompt_templates WHERE template_id = ?", (template_id,))
             self._conn.commit()
             return cur.rowcount > 0
+
+    # ---------------- AIP-C01 Domain 4: Model Value Telemetry ----------------
+
+    def insert_model_value_telemetry(
+        self,
+        *,
+        ou_id: str,
+        model: str,
+        provider: str,
+        tier: str,
+        task_complexity: str,
+        quality_score: float,
+        groundedness_score: float,
+        first_pass_ok: bool,
+        repaired: bool,
+        succeeded: bool,
+        latency_ms: float,
+        prompt_tokens: int,
+        completion_tokens: int,
+        effective_cost_usd: float,
+        baseline_model: str,
+        baseline_cost_usd: float,
+        routing_savings_usd: float,
+        optimizer_savings_usd: float = 0.0,
+        routing_objective: str = "balanced_value",
+        timestamp_utc: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        rec_id = f"mvt_{uuid.uuid4().hex[:14]}"
+        ts_dt = (
+            datetime.fromisoformat(timestamp_utc.replace("Z", "+00:00"))
+            if timestamp_utc
+            else datetime.now(timezone.utc)
+        )
+        if ts_dt.tzinfo is None:
+            ts_dt = ts_dt.replace(tzinfo=timezone.utc)
+        ts_iso = ts_dt.astimezone(timezone.utc).isoformat()
+        date_ict = (ts_dt.astimezone(timezone.utc) + timedelta(hours=7)).strftime("%Y-%m-%d")
+        row = {
+            "id": rec_id,
+            "timestamp_utc": ts_iso,
+            "date_ict": date_ict,
+            "ou_id": ou_id,
+            "model": model,
+            "provider": provider,
+            "tier": tier,
+            "task_complexity": task_complexity,
+            "quality_score": float(quality_score),
+            "groundedness_score": float(groundedness_score),
+            "first_pass_ok": 1 if first_pass_ok else 0,
+            "repaired": 1 if repaired else 0,
+            "succeeded": 1 if succeeded else 0,
+            "latency_ms": float(latency_ms),
+            "prompt_tokens": int(prompt_tokens),
+            "completion_tokens": int(completion_tokens),
+            "effective_cost_usd": float(effective_cost_usd),
+            "baseline_model": baseline_model,
+            "baseline_cost_usd": float(baseline_cost_usd),
+            "routing_savings_usd": float(routing_savings_usd),
+            "optimizer_savings_usd": float(optimizer_savings_usd),
+            "routing_objective": routing_objective,
+        }
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO model_value_telemetry (
+                    id, timestamp_utc, date_ict, ou_id, model, provider, tier, task_complexity,
+                    quality_score, groundedness_score, first_pass_ok, repaired, succeeded,
+                    latency_ms, prompt_tokens, completion_tokens, effective_cost_usd,
+                    baseline_model, baseline_cost_usd, routing_savings_usd, optimizer_savings_usd,
+                    routing_objective
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["id"],
+                    row["timestamp_utc"],
+                    row["date_ict"],
+                    row["ou_id"],
+                    row["model"],
+                    row["provider"],
+                    row["tier"],
+                    row["task_complexity"],
+                    row["quality_score"],
+                    row["groundedness_score"],
+                    row["first_pass_ok"],
+                    row["repaired"],
+                    row["succeeded"],
+                    row["latency_ms"],
+                    row["prompt_tokens"],
+                    row["completion_tokens"],
+                    row["effective_cost_usd"],
+                    row["baseline_model"],
+                    row["baseline_cost_usd"],
+                    row["routing_savings_usd"],
+                    row["optimizer_savings_usd"],
+                    row["routing_objective"],
+                ),
+            )
+            self._conn.commit()
+        return row
+
+    def query_model_value_telemetry(
+        self,
+        since_utc: Optional[str] = None,
+        ou_id: Optional[str] = None,
+        tier: Optional[str] = None,
+        model: Optional[str] = None,
+        limit: int = 5000,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if since_utc:
+            clauses.append("timestamp_utc >= ?")
+            params.append(since_utc)
+        if ou_id:
+            clauses.append("ou_id = ?")
+            params.append(ou_id)
+        if tier:
+            clauses.append("tier = ?")
+            params.append(tier)
+        if model:
+            clauses.append("model = ?")
+            params.append(model)
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM model_value_telemetry{where_sql} ORDER BY timestamp_utc DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+        return [dict(r) for r in rows]

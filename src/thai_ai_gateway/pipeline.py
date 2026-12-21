@@ -17,6 +17,7 @@ from .compliance.reporting import ComplianceReportGenerator
 from .config import is_mcp_simulation_allowed
 from .finops.pricing import PricingCatalog
 from .finops.quota_broker import AuthContext, KeySuspendedError, QuotaBroker
+from .finops.value_engine import ModelValueEngine, VALID_OPTIMIZATION_OBJECTIVES
 from .observability.monitor import ObservabilityMonitor
 from .optimizer.token_optimizer import TokenOptimizer, estimate_tokens
 from .quality.prompt_templates import render_prompt_template
@@ -85,6 +86,12 @@ class GatewayPipeline:
             eval_report_getter=lambda: self._latest_eval_report,
         )
         self.monitor.compliance_reports = self.compliance_reports
+        self.value_engine = ModelValueEngine(
+            store=self.store,
+            pricing=self.pricing,
+            health_adjuster=self.health_adjuster,
+        )
+        self.monitor.value_engine = self.value_engine
         self.quality_gate = QualityGate()
 
     def process_chat(
@@ -100,6 +107,7 @@ class GatewayPipeline:
         max_tokens: int = 700,
         cache_control: Optional[str] = None,
         routing_strategy: Optional[str] = None,
+        routing_objective: Optional[str] = None,
         prompt_template_id: Optional[str] = None,
         template_vars: Optional[Dict[str, Any]] = None,
         require_citations: bool = False,
@@ -128,7 +136,18 @@ class GatewayPipeline:
         threat_packs_policy = self.store.get_policy("threat_packs_policy")
         resilience_policy = self.store.get_policy("resilience_policy")
         quality_policy = self.store.get_policy("quality_policy")
+        value_routing_policy = self.value_engine.get_policy()
         retention_days = int(compliance_policy.get("traffic_log_retention_days", 90))
+
+        effective_objective = (
+            routing_objective
+            or str(value_routing_policy.get("optimization_objective", "balanced_value"))
+        ).strip().lower()
+        if effective_objective not in VALID_OPTIMIZATION_OBJECTIVES:
+            raise GatewayPipelineError(
+                400,
+                f"Invalid routing_objective '{effective_objective}'. Must be one of {VALID_OPTIMIZATION_OBJECTIVES}",
+            )
 
         # Validate & load optional Prompt Template early so bad template IDs fail fast
         selected_template: Optional[Dict[str, Any]] = None
@@ -479,6 +498,19 @@ class GatewayPipeline:
             )
             answer = quality_gate_res["answer"]
             quality_score = self.monitor.evaluate_response_quality(answer, opt_report.optimized_rag_chunks)
+            value_routing_telemetry: Dict[str, Any] = {
+                "objective": effective_objective,
+                "selected_model": model_used,
+                "cache_hit": True,
+                "composite_performance": 1.0,
+                "value_per_dollar": 0.0,
+                "pareto_status": "CACHE_ZERO_COST",
+                "baseline_model": None,
+                "baseline_cost_usd": 0.0,
+                "routing_savings_usd": 0.0,
+                "routing_savings_thb": 0.0,
+                "value_multiplier_vs_baseline": 1.0,
+            }
         else:
             if (
                 effective_strategy == "single"
@@ -497,7 +529,12 @@ class GatewayPipeline:
                     effective_strategy = "single"
                     all_warnings.append("ENSEMBLE_DOWNGRADED_FINOPS_BUDGET")
 
-            # 7. Resilient Hybrid Provider Invocation (Fallback / Circuit Breaker / Ensembling / Degraded)
+            # 7. Resilient Hybrid Provider Invocation (Value-Routed / Fallback / Circuit Breaker / Ensembling / Degraded)
+            live_value_profiles = (
+                self.value_engine.get_model_profiles(policy=value_routing_policy)
+                if value_routing_policy.get("enabled", True)
+                else None
+            )
             prov_res = route_and_invoke(
                 messages=opt_report.optimized_messages,
                 system_prompt=effective_system,
@@ -518,6 +555,9 @@ class GatewayPipeline:
                 health_adjuster=self.health_adjuster,
                 rag_chunks=opt_report.optimized_rag_chunks,
                 monitor=self.monitor,
+                model_value_profiles=live_value_profiles,
+                value_routing_policy=value_routing_policy,
+                routing_objective=effective_objective,
             )
 
             # 8. Outbound Guard: screen LLM output for Sec 112 / CCA / Frontier Threat Packs / PII leaks
@@ -780,6 +820,50 @@ class GatewayPipeline:
 
         fallback_used = any(a.get("status") != "ok" for a in resilience_info.get("fallback_attempts", []))
         ens_rep = resilience_info.get("ensemble")
+        if not cache_hit:
+            eff_cost_total = float(cost_info["cost_usd"])
+            eff_opt_saved = float(cost_info.get("cost_saved_usd", 0.0))
+            turn_lat_ms = round((time.perf_counter() - t0) * 1000, 2)
+            first_pass_ok = (
+                quality_gate_res["verdict"] == "PASS"
+                and int(quality_gate_res.get("repair_attempts", 0)) == 0
+                and not resilience_info["degraded"]
+            )
+            repaired_flag = int(quality_gate_res.get("repair_attempts", 0)) > 0
+            tier_used = prov_res.tier if prov_res.tier in ("tier1", "tier2") else ("tier1" if requires_th else "tier2")
+            val_rec = self.value_engine.record_outcome(
+                ou_id=ou_id,
+                model=model_used,
+                provider=provider_used,
+                tier=tier_used,
+                task_complexity=opt_report.task_complexity,
+                quality_score=float(quality_score),
+                groundedness_score=float(quality_gate_res["groundedness_score"]),
+                first_pass_ok=first_pass_ok,
+                repaired=repaired_flag,
+                succeeded=(not bool(resilience_info["degraded"])),
+                latency_ms=turn_lat_ms,
+                prompt_tokens=p_toks,
+                completion_tokens=c_toks,
+                effective_cost_usd=eff_cost_total,
+                optimizer_savings_usd=eff_opt_saved,
+                routing_objective=effective_objective,
+            )
+            rdec = prov_res.routing_decision or {}
+            prof_used = (live_value_profiles or {}).get(model_used) or {}
+            value_routing_telemetry = {
+                "objective": str(rdec.get("routing_objective", effective_objective)),
+                "selected_model": model_used,
+                "composite_performance": float(rdec.get("composite_performance", prof_used.get("composite_performance", quality_score))),
+                "value_per_dollar": float(rdec.get("value_per_dollar", prof_used.get("value_per_dollar", 0.0))),
+                "pareto_status": str(rdec.get("pareto_status", prof_used.get("pareto_status", "PARETO_OPTIMAL"))),
+                "baseline_model": val_rec["baseline_model"],
+                "baseline_cost_usd": val_rec["baseline_cost_usd"],
+                "routing_savings_usd": val_rec["routing_savings_usd"],
+                "routing_savings_thb": val_rec["routing_savings_thb"],
+                "value_multiplier_vs_baseline": val_rec["value_multiplier_vs_baseline"],
+            }
+
         self.monitor.record_request_outcome(
             ou_id=ou_id,
             action="ALLOWED",
@@ -826,6 +910,13 @@ class GatewayPipeline:
 
         evt_metadata = threat_res.audit_metadata()
         evt_metadata["resilience"] = resilience_info
+        evt_metadata["value_routing"] = {
+            "objective": value_routing_telemetry["objective"],
+            "selected_model": value_routing_telemetry["selected_model"],
+            "pareto_status": value_routing_telemetry["pareto_status"],
+            "routing_savings_usd": value_routing_telemetry["routing_savings_usd"],
+            "value_multiplier_vs_baseline": value_routing_telemetry["value_multiplier_vs_baseline"],
+        }
         evt_metadata["quality"] = {
             "verdict": quality_telemetry["verdict"],
             "mode": quality_telemetry["mode"],
@@ -882,6 +973,7 @@ class GatewayPipeline:
                 "warnings": all_warnings,
                 "policy_bundle": policy_bundle_info,
                 "resilience": resilience_info,
+                "value_routing": value_routing_telemetry,
                 "quality": quality_telemetry,
                 "observability": {
                     "quality_score": quality_score,

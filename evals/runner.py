@@ -766,6 +766,136 @@ def run_evaluation_suite(
                 finally:
                     iso_store.close()
 
+            elif kind == "value_degradation_reroute_tier1":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    inv_tiers: List[str] = []
+                    def v_prov(messages, system_prompt, model, tier):
+                        inv_tiers.append(tier)
+                        return ProviderResult(
+                            answer=f"Grounded Tier-1 reply {model}",
+                            provider="Amazon Bedrock (ap-southeast-7)",
+                            model=model,
+                            tier=tier,
+                            residency="AWS ap-southeast-7",
+                            prompt_tokens=400,
+                            completion_tokens=200,
+                            is_live=True,
+                        )
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=v_prov)
+                    iso_k = iso_p.broker.issue_virtual_key("bob@corp.th", label="Eval Val 1")["virtual_key"]
+                    for _ in range(25):
+                        iso_p.value_engine.record_outcome(
+                            ou_id="ou-engineering",
+                            model="apac.amazon.nova-lite-v1:0",
+                            provider="Amazon Bedrock (ap-southeast-7)",
+                            tier="tier1",
+                            task_complexity="standard",
+                            quality_score=0.45,
+                            groundedness_score=0.40,
+                            first_pass_ok=False,
+                            repaired=True,
+                            succeeded=True,
+                            latency_ms=4200.0,
+                            prompt_tokens=600,
+                            completion_tokens=400,
+                            effective_cost_usd=0.000132,
+                        )
+                    r_v = iso_p.process_chat(
+                        authorization_header=f"Bearer {iso_k}",
+                        messages=[{"role": "user", "content": "Check employee leave balance for Thai ID 1-1004-00234-56-1."}],
+                        rag_chunks=[{"doc_id": "HR-01", "source": "s3://corp/hr.md", "content": "Standard employees accrue 15 days annual leave.", "score": 0.95}],
+                        requested_model="auto",
+                        cache_control="no-cache",
+                    )
+                    passed = (
+                        r_v["governance"]["action"] == "ALLOWED"
+                        and r_v["governance"]["optimization"]["task_complexity"] == "standard"
+                        and r_v["model"] != "apac.amazon.nova-lite-v1:0"
+                        and all(t == "tier1" for t in inv_tiers)
+                    )
+                    detail = f"rerouted_to={r_v['model']}, tiers={set(inv_tiers)}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "value_pareto_and_objectives":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=grounded_test_provider)
+                    profiles = iso_p.value_engine.get_model_profiles()
+                    pol = iso_p.value_engine.get_policy()
+                    p_bal = iso_p.pricing.select_optimal_model(
+                        task_complexity="complex",
+                        requires_thailand_residency=True,
+                        provider_filter="bedrock",
+                        model_value_profiles=profiles,
+                        value_routing_policy=pol,
+                        routing_objective="balanced_value",
+                    )
+                    p_qual = iso_p.pricing.select_optimal_model(
+                        task_complexity="complex",
+                        requires_thailand_residency=True,
+                        provider_filter="bedrock",
+                        model_value_profiles=profiles,
+                        value_routing_policy=pol,
+                        routing_objective="max_quality",
+                    )
+                    passed = (
+                        profiles["@cf/meta/llama-3.1-8b-instruct"]["pareto_status"] == "DOMINATED"
+                        and p_bal["model"] == "apac.amazon.nova-pro-v1:0"
+                        and p_qual["model"] == "global.anthropic.claude-sonnet-4-5-20250929-v1:0"
+                    )
+                    detail = f"bal={p_bal['model']}, max_q={p_qual['model']}"
+                finally:
+                    iso_store.close()
+
+            elif kind == "value_roi_quality_gating":
+                iso_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                try:
+                    iso_p = GatewayPipeline(store=iso_store, provider_invoker=grounded_test_provider)
+                    good = iso_p.value_engine.record_outcome(
+                        ou_id="ou-engineering",
+                        model="apac.amazon.nova-lite-v1:0",
+                        provider="Amazon Bedrock (ap-southeast-7)",
+                        tier="tier1",
+                        task_complexity="standard",
+                        quality_score=0.92,
+                        groundedness_score=0.95,
+                        first_pass_ok=True,
+                        repaired=False,
+                        succeeded=True,
+                        latency_ms=420.0,
+                        prompt_tokens=1000,
+                        completion_tokens=500,
+                        effective_cost_usd=0.00018,
+                    )
+                    bad = iso_p.value_engine.record_outcome(
+                        ou_id="ou-engineering",
+                        model="apac.amazon.nova-lite-v1:0",
+                        provider="Amazon Bedrock (ap-southeast-7)",
+                        tier="tier1",
+                        task_complexity="standard",
+                        quality_score=0.40,
+                        groundedness_score=0.35,
+                        first_pass_ok=False,
+                        repaired=False,
+                        succeeded=False,
+                        latency_ms=5200.0,
+                        prompt_tokens=1000,
+                        completion_tokens=500,
+                        effective_cost_usd=0.0,
+                    )
+                    dash_v = iso_p.value_engine.get_business_value_analytics(days=30)
+                    passed = (
+                        good["routing_savings_usd"] > 0.0
+                        and bad["routing_savings_usd"] == 0.0
+                        and dash_v["kpis"]["value_multiplier_vs_baseline"] >= 1.0
+                        and dash_v["kpis"]["total_business_value_saved_thb"] > 0.0
+                    )
+                    detail = f"saved_usd={dash_v['kpis']['total_business_value_saved_usd']}, mult={dash_v['kpis']['value_multiplier_vs_baseline']}x"
+                finally:
+                    iso_store.close()
+
         except Exception as exc:
             passed = False
             detail = f"EXCEPTION: {type(exc).__name__}: {exc}"

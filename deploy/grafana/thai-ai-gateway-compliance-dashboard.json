@@ -196,16 +196,52 @@
           "refId": "C"
         }
       ]
+    },
+    {
+      "id": 9,
+      "title": "AIP-C01 Price-to-Performance Ratio (Value per $1 by Model)",
+      "type": "bargauge",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 22 },
+      "targets": [
+        {
+          "expr": "thai_ai_gateway_model_value_per_dollar",
+          "legendFormat": "{{model}} ({{tier}} / {{pareto_status}})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Business Value Delivered — Smart-Routing Savings (USD/THB) & Multiplier",
+      "type": "stat",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 22 },
+      "targets": [
+        {
+          "expr": "thai_ai_gateway_business_value_savings_usd_total",
+          "legendFormat": "30d Value Saved (USD)",
+          "refId": "A"
+        },
+        {
+          "expr": "thai_ai_gateway_business_value_savings_thb_total",
+          "legendFormat": "30d Value Saved (THB)",
+          "refId": "B"
+        },
+        {
+          "expr": "thai_ai_gateway_value_multiplier_vs_baseline",
+          "legendFormat": "Value Multiplier vs Baseline (x)",
+          "refId": "C"
+        }
+      ]
     }
   ],
   "refresh": "30s",
   "schemaVersion": 39,
   "style": "dark",
-  "tags": ["thai-ai-gateway", "pdpa", "cca-2560", "compliance", "response-quality"],
+  "tags": ["thai-ai-gateway", "pdpa", "cca-2560", "compliance", "response-quality", "finops", "aip-c01"],
   "templating": { "list": [] },
   "time": { "from": "now-6h", "to": "now" },
   "timezone": "Asia/Bangkok",
-  "title": "Thai AI Gateway — Enterprise Compliance, Remediation & Quality Dashboard",
+  "title": "Thai AI Gateway — Enterprise Compliance, Quality & FinOps Value Dashboard",
   "uid": "thai-ai-gateway-compliance",
-  "version": 1
+  "version": 2
 }

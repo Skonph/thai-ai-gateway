@@ -33,6 +33,7 @@ class ChatCompletionsRequest(BaseModel):
     max_tokens: int = 700
     cache_control: Optional[str] = None
     routing_strategy: Optional[str] = None
+    routing_objective: Optional[str] = None
     prompt_template_id: Optional[str] = None
     template_vars: Optional[Dict[str, Any]] = None
     require_citations: bool = False
@@ -108,6 +109,7 @@ def create_gateway_router(pipeline: GatewayPipeline) -> APIRouter:
                 max_tokens=req.max_tokens,
                 cache_control=req.cache_control,
                 routing_strategy=req.routing_strategy,
+                routing_objective=req.routing_objective,
                 prompt_template_id=req.prompt_template_id,
                 template_vars=req.template_vars,
                 require_citations=req.require_citations,
