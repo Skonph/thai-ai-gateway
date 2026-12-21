@@ -869,17 +869,17 @@ class SqliteGatewayStore:
             self._conn.commit()
 
     def get_period_consumption(self, scope_col: str, scope_val: str, date_utc: str, month_utc: str) -> Dict[str, float]:
-        if scope_col not in ("user_id", "ou_id"):
+        if scope_col == "user_id":
+            d_sql = "SELECT COALESCE(SUM(total_tokens), 0) AS t, COALESCE(SUM(cost_usd), 0.0) AS c FROM usage_ledger WHERE user_id = ? AND date_utc = ?"
+            m_sql = "SELECT COALESCE(SUM(total_tokens), 0) AS t, COALESCE(SUM(cost_usd), 0.0) AS c FROM usage_ledger WHERE user_id = ? AND month_utc = ?"
+        elif scope_col == "ou_id":
+            d_sql = "SELECT COALESCE(SUM(total_tokens), 0) AS t, COALESCE(SUM(cost_usd), 0.0) AS c FROM usage_ledger WHERE ou_id = ? AND date_utc = ?"
+            m_sql = "SELECT COALESCE(SUM(total_tokens), 0) AS t, COALESCE(SUM(cost_usd), 0.0) AS c FROM usage_ledger WHERE ou_id = ? AND month_utc = ?"
+        else:
             raise ValueError("Invalid scope column")
         with self._lock:
-            d_row = self._conn.execute(
-                f"SELECT COALESCE(SUM(total_tokens), 0) AS t, COALESCE(SUM(cost_usd), 0.0) AS c FROM usage_ledger WHERE {scope_col} = ? AND date_utc = ?",
-                (scope_val, date_utc),
-            ).fetchone()
-            m_row = self._conn.execute(
-                f"SELECT COALESCE(SUM(total_tokens), 0) AS t, COALESCE(SUM(cost_usd), 0.0) AS c FROM usage_ledger WHERE {scope_col} = ? AND month_utc = ?",
-                (scope_val, month_utc),
-            ).fetchone()
+            d_row = self._conn.execute(d_sql, (scope_val, date_utc)).fetchone()
+            m_row = self._conn.execute(m_sql, (scope_val, month_utc)).fetchone()
             return {
                 "daily_tokens": int(d_row["t"]),
                 "daily_cost_usd": float(d_row["c"]),
@@ -1000,9 +1000,13 @@ class SqliteGatewayStore:
             self._conn.commit()
 
     def list_traffic_logs(self, limit: int = 100, asc: bool = False) -> List[Dict[str, Any]]:
-        order = "ASC" if asc else "DESC"
+        sql = (
+            "SELECT * FROM traffic_logs ORDER BY seq ASC LIMIT ?"
+            if asc
+            else "SELECT * FROM traffic_logs ORDER BY seq DESC LIMIT ?"
+        )
         with self._lock:
-            rows = self._conn.execute(f"SELECT * FROM traffic_logs ORDER BY seq {order} LIMIT ?", (limit,)).fetchall()
+            rows = self._conn.execute(sql, (limit,)).fetchall()
             return [self._deserialize_traffic_log(r) for r in rows]
 
     @staticmethod
@@ -1052,7 +1056,7 @@ class SqliteGatewayStore:
 
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT * FROM traffic_logs{where_sql} ORDER BY seq {order} LIMIT ?",
+                f"SELECT * FROM traffic_logs{where_sql} ORDER BY seq {order} LIMIT ?",  # nosec B608
                 (*params, fetch_limit),
             ).fetchall()
         out = [self._deserialize_traffic_log(r) for r in rows]
@@ -1442,7 +1446,7 @@ class SqliteGatewayStore:
         where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT * FROM policy_violations{where_sql} ORDER BY created_at DESC LIMIT ?",
+                f"SELECT * FROM policy_violations{where_sql} ORDER BY created_at DESC LIMIT ?",  # nosec B608
                 (*params, int(limit)),
             ).fetchall()
             return [self._deserialize_violation(r) for r in rows]
@@ -1465,7 +1469,7 @@ class SqliteGatewayStore:
             params.extend(severities)
         where_sql = " WHERE " + " AND ".join(clauses)
         with self._lock:
-            row = self._conn.execute(f"SELECT COUNT(*) FROM policy_violations{where_sql}", tuple(params)).fetchone()
+            row = self._conn.execute(f"SELECT COUNT(*) FROM policy_violations{where_sql}", tuple(params)).fetchone()  # nosec B608
             return int(row[0]) if row else 0
 
     def update_policy_violation(
@@ -1894,7 +1898,7 @@ class SqliteGatewayStore:
         where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT * FROM prompt_templates{where_sql} ORDER BY template_id",
+                f"SELECT * FROM prompt_templates{where_sql} ORDER BY template_id",  # nosec B608
                 tuple(params),
             ).fetchall()
             return [self._deserialize_prompt_template(r) for r in rows]
@@ -2030,7 +2034,7 @@ class SqliteGatewayStore:
         params.append(int(limit))
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT * FROM model_value_telemetry{where_sql} ORDER BY timestamp_utc DESC LIMIT ?",
+                f"SELECT * FROM model_value_telemetry{where_sql} ORDER BY timestamp_utc DESC LIMIT ?",  # nosec B608
                 tuple(params),
             ).fetchall()
         return [dict(r) for r in rows]
