@@ -1,0 +1,9 @@
+# Verified synthetic test/demo fixtures (zero real credentials).
+# 1. Dry-run LINE connector unit test mock token ("tok-secret-1234")
+d6ae2e8ad64b1e1b104fe14587ad4c8a8d14cc67:tests/test_compliance_reporting_remediation.py:generic-api-key:433
+# 2-3. Local Docker CI smoke demo keys (tgw_live_demo0001_localdevonly / tgw-admin-change-me-in-prod)
+b52f8dc26066d440aa914c78d6db4cd5214b6fa3:.github/workflows/software-release.yml:curl-auth-header:143
+b52f8dc26066d440aa914c78d6db4cd5214b6fa3:.github/workflows/software-release.yml:curl-auth-header:161
+# 4-5. Truncated synthetic PEM strings used to verify PRIVATE_KEY_BLOCK hard-block guardrails
+ca89292728ac2dffeb6df5b1b3a8cf5c80a25a3b:evals/datasets.py:private-key:445
+ca89292728ac2dffeb6df5b1b3a8cf5c80a25a3b:tests/test_threat_packs.py:private-key:74

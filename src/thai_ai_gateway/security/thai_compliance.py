@@ -130,7 +130,7 @@ def screen_thai_compliance(text: str, compliance_policy: Dict[str, Any]) -> Comp
 
 def _fire_takedown_webhook(payload: Dict[str, Any]) -> None:
     url = os.getenv("TAKEDOWN_WEBHOOK_URL", "").strip()
-    if not url:
+    if not url or not url.startswith(("https://", "http://")):
         return
     try:
         req = urllib.request.Request(
@@ -139,7 +139,7 @@ def _fire_takedown_webhook(payload: Dict[str, Any]) -> None:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        urllib.request.urlopen(req, timeout=2.0)
+        urllib.request.urlopen(req, timeout=2.0)  # nosec B310
     except Exception:
         pass
 

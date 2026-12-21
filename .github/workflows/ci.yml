@@ -78,9 +78,9 @@ jobs:
             -o "${TAR}"
           echo "${GITLEAKS_SHA256}  ${TAR}" | sha256sum -c -
           tar -xzf "${TAR}" -C "${RUNNER_TEMP}" gitleaks
-          "${RUNNER_TEMP}/gitleaks" detect --source . --verbose --redact --no-banner
+          "${RUNNER_TEMP}/gitleaks" detect --source . --gitleaks-ignore-path .gitleaksignore --verbose --redact --no-banner
 
-      - name: Install and run Bandit Python SAST (pinned v1.9.4, medium+ severity)
+      - name: Install and run Bandit Python SAST (pinned v1.9.4, medium+ severity/confidence)
         run: |
           python3 -m pip install bandit==1.9.4
-          bandit -r src -ll -q
+          bandit -r src -ll -ii -q

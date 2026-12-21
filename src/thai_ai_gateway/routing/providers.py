@@ -159,7 +159,7 @@ def _invoke_cloudflare(
         headers={"Authorization": f"Bearer {api_token}", "Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=30.0) as resp:
+    with urllib.request.urlopen(req, timeout=30.0) as resp:  # nosec B310
         data = json.loads(resp.read().decode("utf-8"))
     usage = data.get("usage", {})
     return ProviderResult(

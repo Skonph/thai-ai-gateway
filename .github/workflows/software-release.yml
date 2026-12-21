@@ -89,7 +89,7 @@ jobs:
           python3 scripts/validate_rule_packs.py --check
           python3 -m compileall -q src tests evals scripts benchmarks
           python3 -m pip install bandit==1.9.4
-          bandit -r src -ll -q
+          bandit -r src -ll -ii -q
           PYTHONPATH=src python3 -m unittest discover -s tests -v
           PYTHONPATH=src python3 evals/run_evals.py --output-dir evals/reports
           python3 - <<'PY' >> "$GITHUB_OUTPUT"

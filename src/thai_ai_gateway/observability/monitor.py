@@ -400,7 +400,7 @@ class ObservabilityMonitor:
     @staticmethod
     def _dispatch_webhook_async(alarm_rec: Dict[str, Any]) -> None:
         webhook = os.getenv("OBSERVABILITY_ALERT_WEBHOOK_URL", "").strip()
-        if not webhook:
+        if not webhook or not webhook.startswith(("https://", "http://")):
             return
 
         def _send() -> None:
@@ -411,7 +411,7 @@ class ObservabilityMonitor:
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                urllib.request.urlopen(req, timeout=3.0)
+                urllib.request.urlopen(req, timeout=3.0)  # nosec B310
             except Exception:
                 pass
 
