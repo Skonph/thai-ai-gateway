@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Thai Enterprise AI Gateway — Admin Operational &amp; Compliance Guide</title>
+  <title>Thai Enterprise AI Gateway (v1.4.1) — Admin Operational &amp; Compliance Attestation Guide</title>
   <style>
     :root {
       --bg: #f8fafc;
@@ -152,12 +152,12 @@
 <body>
   <header class="topbar">
     <div>
-      <h1>Thai Enterprise AI Security, Compliance &amp; FinOps Gateway — Admin Operational Guide</h1>
-      <p>Operator Runbook: Local Docker/Colima Setup, PII/PDPA Customization, CCA B.E. 2560 &amp; Sec. 112 Guardrails, Frontier Threat Packs, MCP Tool Guard, Multi-Model Ensembling, Graceful Degradation &amp; Automated Observability</p>
+      <h1>Thai Enterprise AI Security, Compliance &amp; FinOps Gateway (v1.4.1) — Admin Operational Guide</h1>
+      <p>Operator &amp; Auditor Runbook: PDPA/CCA/Sec. 112 Guardrails, Frontier Threat Packs, MCP Tool Guard, Compliance Dashboards &amp; Signed Reports, Quality Gate, AIP-C01 Value Routing, Anti-Evasion Canonicalizer, SSE/SDK Parity, Postgres/Redis State &amp; Attestation Packaging</p>
     </div>
     <div class="badge-row">
-      <span class="pill">PDPA • CCA 2560 • Sec. 112 • CBRN/PQC</span>
-      <span class="pill pill-blue">MCP Guard • Policy-as-Code • 50-Case Eval Gate</span>
+      <span class="pill">v1.4.1 • SAR-2026-1222-002 PASS</span>
+      <span class="pill pill-blue">100-Case Eval • 48-Case Attestation UAT</span>
     </div>
   </header>
 
@@ -186,7 +186,11 @@
         <a href="#sec7"><span class="sec-num">7.</span> Frontier Threat Packs &amp; Policy-as-Code</a>
         <a href="#sec8"><span class="sec-num">8.</span> Offline Eval Harness &amp; Governance Map</a>
         <a href="#sec9"><span class="sec-num">9.</span> Resilience, Ensembling &amp; Monitoring</a>
-        <a href="#sec10"><span class="sec-num">10.</span> Commercial Scale &amp; Troubleshooting</a>
+        <a href="#sec10"><span class="sec-num">10.</span> Compliance Reports, Remediation &amp; Quality Gate</a>
+        <a href="#sec11"><span class="sec-num">11.</span> AIP-C01 Value-Driven Auto-Routing</a>
+        <a href="#sec12"><span class="sec-num">12.</span> Canonicalizer, SSE, SDK Parity &amp; Dist. State</a>
+        <a href="#sec13"><span class="sec-num">13.</span> Compliance Attestation &amp; Auditor SOP</a>
+        <a href="#sec14"><span class="sec-num">14.</span> Commercial Scale &amp; Troubleshooting</a>
       </nav>
     </aside>
 
@@ -194,7 +198,7 @@
       <!-- SECTION 0 -->
       <section class="card" id="sec0">
         <h2><span class="sec-tag">Overview</span> 0. Architecture &amp; Thailand Legal Compliance Matrix</h2>
-        <p>Every request through <code>POST /v1/chat/completions</code> passes sequentially through 9 deterministic stages: <b>Virtual Key Auth</b> → <b>User/OU Quota &amp; RPM Pre-Flight</b> → <b>CCA Sec. 15 Takedown Quarantine</b> → <b>Injection Guard + Custom Blacklist + CCA 2560 + Sec. 112 + Frontier Threat Packs (CBRN &amp; Crypto/PQC HNDL, Inbound)</b> → <b>Customizable PII/PDPA Engine</b> → <b>5-Stage Token Optimizer &amp; ACL Semantic Cache</b> → <b>Hybrid Bedrock TH / Edge Router</b> → <b>Outbound Compliance, Frontier Threat Packs &amp; PII Screen</b> → <b>FinOps Ledger + SHA-256 Sec. 26 Traffic Log</b>.</p>
+        <p>Every request through <code>POST /v1/chat/completions</code> (sync, <code>aprocess_chat</code>, and SSE <code>stream: true</code>), <code>POST /v1/embeddings</code>, and Anthropic <code>POST /v1/messages</code> passes through unified <code>_preflight_screen_inbound()</code> and 9 deterministic stages: <b>Virtual Key Auth</b> → <b>User/OU Quota &amp; RPM Pre-Flight</b> → <b>CCA Sec. 15 Takedown Quarantine</b> → <b>Unicode/Encoding Canonicalizer + Injection Guard + Custom Blacklist + CCA 2560 + Sec. 112 + Frontier Threat Packs (CBRN &amp; Crypto/PQC HNDL)</b> → <b>Customizable PII/PDPA Engine</b> → <b>5-Stage Token Optimizer &amp; ACL Semantic Cache</b> → <b>AIP-C01 Value-Driven Hybrid Bedrock TH / Edge Router (SSRF-safe pooled <code>httpx</code>)</b> → <b>Outbound Compliance, Quality Gate (<code>[1]..[K]</code> Citations) &amp; SafetyLookaheadStreamer</b> → <b>FinOps Ledger + SHA-256 Sec. 26 Traffic Log &amp; Closed-Loop Remediation</b>.</p>
 
         <table>
           <thead>
@@ -478,7 +482,7 @@ curl -s -X PUT http://localhost:8000/v1/admin/threat-packs/crypto_pqc_hndl/mode 
 
 # 4. SHA-256 verified hot-reload + DevSecOps Canary -> Stable Release workflow
 curl -s -X POST -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/threat-packs/reload | python3 -m json.tool
-# Step A: Push canary pre-release tag (runs validate + tests + 50-case eval + tarball shadow->enforce canary gate + publishes GitHub Pre-Release):
+# Step A: Push canary pre-release tag (runs validate + tests + 100-case eval + tarball shadow->enforce canary gate + publishes GitHub Pre-Release):
 # git tag -a policy-v1.0.0-canary.1 -m "Canary policy bundle v1.0.0" &amp;&amp; git push origin policy-v1.0.0-canary.1
 # Step B: Promote verified commit to stable GitHub Release:
 # git tag -a policy-v1.0.0 -m "Production policy bundle v1.0.0" &amp;&amp; git push origin policy-v1.0.0</pre>
@@ -488,9 +492,9 @@ curl -s -X POST -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/th
       <!-- SECTION 8 -->
       <section class="card" id="sec8">
         <h2><span class="sec-tag sec-tag-go">Capability 7</span> 8. Automated Offline Red-Team Eval &amp; Global Governance Mapping</h2>
-        <p>Run the 56-case zero-dependency red-team, PDPA, Thai law, MCP, Frontier CBRN/PQC HNDL, Resilience/Ensembling, Observability Remediation, ACL isolation, RAG faithfulness, and optimizer fidelity harness from CLI (CI gate) or Admin API. Every report stamps <code>policy_bundle_version</code> and <code>policy_bundle_sha256</code> alongside traceability against <b>OWASP LLM (2025)</b>, <b>NIST AI RMF 1.0</b>, <b>ISO/IEC 42001</b>, and the <b>EU AI Act (incl. Art. 51/55)</b> in <code>docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md</code>.</p>
+        <p>Run the <b>100-case</b> zero-dependency red-team, PDPA, Thai law, MCP, Frontier CBRN/PQC HNDL, Compliance/Remediation, Quality Gate, AIP-C01 Value Routing, Resilience/Ensembling, Observability, ACL isolation, RAG faithfulness, and optimizer fidelity harness from CLI (CI gate) or Admin API. Every report stamps <code>policy_bundle_version</code> and <code>policy_bundle_sha256</code> alongside traceability against <b>OWASP LLM (2025)</b>, <b>OWASP API (2023)</b>, <b>MITRE ATLAS</b>, <b>NIST AI RMF 1.0</b>, <b>ISO/IEC 42001</b>, <b>EU AI Act (incl. Art. 51/55)</b>, and <b>SLSA v1.0</b> in <code>docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md</code>.</p>
         <ul class="checklist">
-          <li><input type="checkbox" id="tgw-15" /><label for="tgw-15"><b>8.1 Execute offline CI eval gate:</b> Run <code>python3 evals/run_evals.py --output-dir evals/reports</code> and verify exit code <code>0</code> with <code>56/56</code> pass, 100% security block rate, and 0% false positives.</label></li>
+          <li><input type="checkbox" id="tgw-15" /><label for="tgw-15"><b>8.1 Execute offline CI eval gate:</b> Run <code>PYTHONPATH=src python3.12 evals/run_evals.py --output-dir evals/reports</code> and verify exit code <code>0</code> with <code>100/100</code> pass, 100% security block rate, and 0.0% false positives.</label></li>
         </ul>
         <div class="code-wrap">
           <div class="code-head"><span>zsh — Run Offline Red-Team Eval CLI &amp; Live Admin Endpoint</span><button class="copy-btn">Copy</button></div>
@@ -532,9 +536,77 @@ curl -s -H "X-Admin-Key: ${ADMIN_KEY}" http://localhost:8000/v1/admin/resilience
         </div>
       </section>
 
-      <!-- SECTION 10 -->
+      <!-- SECTION 10 (v1.2.0) -->
       <section class="card" id="sec10">
-        <h2><span class="sec-tag">Production</span> 10. Commercial Scaling, Troubleshooting &amp; GitHub Push</h2>
+        <h2><span class="sec-tag sec-tag-go">v1.2.0</span> 10. Compliance Dashboards, Signed Reports, Remediation &amp; Quality Gate</h2>
+        <p>Generates cryptographically signed compliance evidence reports across <b>7 frameworks</b> (<code>THAI_PDPA</code>, <code>CCA_2560</code>, <code>CRIMINAL_112</code>, <code>OWASP_LLM</code>, <code>NIST_AI_RMF</code>, <code>ISO_42001</code>, <code>ALL</code>) in JSON, Markdown, CSV, and HTML formats. Closed-loop <code>PolicyRemediationEngine</code> automates <b>730-day Legal Hold</b>, CCA Sec. 15 RAG quarantine, strike-based key suspension, and signed alerts (LINE Messaging API Flex, Slack, Jira, ServiceNow, EventBridge, HMAC webhooks). The global <code>enforce</code> Pre-Client Quality Gate verifies <code>[1]..[K]</code> SHA-256 source citations, numeric fidelity, 1x Auto-Repair, and <code>extractive_cited</code> fallback.</p>
+        <ul class="checklist">
+          <li><input type="checkbox" id="tgw-18" /><label for="tgw-18"><b>10.1 Verify signed report &amp; tamper control (TGW-33):</b> Generate a report via Tab 8 / API, confirm <code>verify_report()</code> returns <code>valid: true</code>, and verify modifying a single byte flips it to <code>valid: false</code>.</label></li>
+          <li><input type="checkbox" id="tgw-19" /><label for="tgw-19"><b>10.2 Verify Pre-Client Quality Gate (TGW-35):</b> Confirm fabricated citations are stripped and numeric mismatches trigger Auto-Repair or grounded abstention.</label></li>
+        </ul>
+      </section>
+
+      <!-- SECTION 11 (v1.3.0) -->
+      <section class="card" id="sec11">
+        <h2><span class="sec-tag sec-tag-go">v1.3.0</span> 11. AIP-C01 Price-to-Performance &amp; Pareto Value Auto-Routing</h2>
+        <p>Quantifies delivered quality per dollar spent inside <code>finops/value_engine.py</code> using Empirical-Bayes smoothing and Pareto frontier classification. When <code>model: "auto"</code> is requested, the router optimizes according to <code>balanced_value</code> (default <code>perf / cost^0.65</code>), <code>max_value_per_dollar</code>, <code>min_cost</code>, or <code>max_quality</code> while strictly preserving Tier-1 Thailand PDPA residency pinning (<code>ap-southeast-7</code>). Inspect live SVG Pareto charts, Avoided-Cost ROI, and What-If simulations in <b>Tab 10</b> or export <code>deploy/grafana/thai-ai-gateway-compliance-dashboard.json</code>.</p>
+        <ul class="checklist">
+          <li><input type="checkbox" id="tgw-20" /><label for="tgw-20"><b>11.1 Test value-routing objectives &amp; PDPA pinning (TGW-36 / TGW-37):</b> Compare routing selections across all 4 objectives and verify Thai National ID prompts stay pinned to <code>ap-southeast-7</code>.</label></li>
+        </ul>
+      </section>
+
+      <!-- SECTION 12 (v1.4.0 / v1.4.1) -->
+      <section class="card" id="sec12">
+        <h2><span class="sec-tag sec-tag-warn">v1.4.0 / v1.4.1</span> 12. Anti-Evasion Canonicalizer, SSE Lookahead, SDK Parity &amp; Distributed State</h2>
+        <table>
+          <thead><tr><th>Capability</th><th>Module / Endpoint</th><th>Verified Control Outcome</th></tr></thead>
+          <tbody>
+            <tr><td><b>Unicode / Homoglyph / Encoding Canonicalizer</b></td><td><code>security/canonicalizer.py</code></td><td>NFKC (recompositing Thai Sara Am <code>\u0e4d\u0e32→\u0e33</code>), ZWSP/BiDi strip, Cyrillic/Greek folding, bounded depth-2 URL/Hex/Base64 decode (<code>&lt;=32KB</code>, <code>&lt;=16</code> variants). Blocks <b>12/12</b> evasion probes (up from 3/12).</td></tr>
+            <tr><td><b>Unified Preflight Parity (<code>F-01</code>)</b></td><td><code>pipeline.py::_preflight_screen_inbound()</code></td><td>Guarantees identical CCA Sec. 15 takedown, non-assistant message, <code>system_prompt</code>, and <code>rag_chunks</code> screening across <code>process_chat</code>, <code>aprocess_chat</code>, and <code>stream_chat</code>.</td></tr>
+            <tr><td><b>Pooled Async <code>httpx</code> &amp; SSRF Guard</b></td><td><code>routing/http_transport.py</code></td><td>Redirect-blocking SSRF guard (blocks <code>file://</code>, <code>gopher://</code>, <code>169.254.169.254</code>, link-local, optional private IPs), <code>WeakKeyDictionary</code> pooled client (<b>30.9×</b> RPS).</td></tr>
+            <tr><td><b>SSE Lookahead &amp; SDK Parity</b></td><td><code>security/stream_guard.py</code>, <code>api/gateway_routes.py</code></td><td><code>SafetyLookaheadStreamer</code> (<code>160/64</code> window) halts 3-char chunk-split leaks with <code>content_filter</code>; OpenAI <code>tools</code> strips forged <code>approval_id</code>; <code>POST /v1/embeddings</code> (384-dim) &amp; Anthropic <code>POST /v1/messages</code>.</td></tr>
+            <tr><td><b>Distributed State (<code>[prod]</code> extra)</b></td><td><code>storage/{postgres_store,redis_state}.py</code></td><td>Optional <code>pip install 'thai-ai-gateway[prod]'</code> adds PostgreSQL 16 (lock-safe commit/rollback, hash chain) &amp; Redis 7 (atomic Lua RPM + transactional JSON-ACL semantic cache). Verified live in CI Job 3.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- SECTION 13 (Attestation SOP) -->
+      <section class="card" id="sec13">
+        <h2><span class="sec-tag sec-tag-go">Auditor SOP</span> 13. Compliance Attestation &amp; Auditor Evidence Packaging Runbook</h2>
+        <p>Follow this repeatable procedure before external client handover, PDPC/ISO 42001 audits, or major production releases. The committed <code>docs/Thai-AI-Gateway-Test-Procedure.xlsx</code> remains a clean <b><code>Not Run</code> template</b> (48 cases, 5 tabs); never overwrite it in Git with run-specific results.</p>
+        <ul class="checklist">
+          <li><input type="checkbox" id="tgw-21" /><label for="tgw-21"><b>13.1 Generate hydrated UAT snapshot &amp; handover bundle:</b> Run <code>export_uat_attestation.py --mode hydrate --bundle-dir ...</code> to seal Excel evidence, <code>eval_report.json</code>, signed <code>compliance_report.json</code>, and <code>SAR-2026-1222-002.pdf</code>.</label></li>
+          <li><input type="checkbox" id="tgw-22" /><label for="tgw-22"><b>13.2 Complete manual UI checks &amp; 5-role sign-off:</b> Execute the 5 manual UI checks (<code>TGW-01</code>, <code>TGW-04</code>, <code>TGW-08</code>, <code>TGW-16</code>, <code>TGW-37</code>) in the hydrated workbook and collect all 5 SoD sign-offs in Tab 4.</label></li>
+          <li><input type="checkbox" id="tgw-23" /><label for="tgw-23"><b>13.3 Verify SHA-256 provenance &amp; portfolio audit gate:</b> Confirm <code>shasum -a 256 -c SHA256SUMS</code> and <code>run_portfolio_audit.py</code> return <code>PASS (7/7)</code>.</label></li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-head"><span>zsh — 1-Command Auditor Handover Bundle &amp; Verification</span><button class="copy-btn">Copy</button></div>
+          <pre># 1. Verify rule packs, version parity &amp; 100-case eval gate
+python3.12 scripts/validate_rule_packs.py --check
+python3.12 scripts/verify_release_version.py --check
+PYTHONPATH=src python3.12 evals/run_evals.py --output-dir evals/reports
+
+# 2. Run unified Portfolio Security Audit Gate (7/7 suites, 10/10 AST controls)
+python3.12 ../security-audit/run_portfolio_audit.py
+
+# 3. Export hydrated 48-case UAT workbook + sealed auditor handover bundle
+python3.12 scripts/export_uat_attestation.py --mode hydrate \
+  --output ../security-audit/reports/UAT-Attestation-v1.4.1.xlsx \
+  --bundle-dir ../security-audit/reports/auditor-bundle-v1.4.1
+
+# 4. Verify cryptographic integrity (all lines must print OK)
+(cd ../security-audit/reports/auditor-bundle-v1.4.1 &amp;&amp; shasum -a 256 -c SHA256SUMS)
+
+# 5. Verify signed GHCR container provenance (SLSA + Sigstore Cosign)
+cosign verify ghcr.io/skonph/thai-ai-gateway:1.4.1 \
+  --certificate-identity-regexp 'https://github\.com/Skonph/thai-ai-gateway/' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'</pre>
+        </div>
+      </section>
+
+      <!-- SECTION 14 -->
+      <section class="card" id="sec14">
+        <h2><span class="sec-tag">Production</span> 14. Commercial Scaling, Troubleshooting &amp; GitHub Push</h2>
         <table>
           <thead><tr><th>Issue</th><th>Cause</th><th>Resolution</th></tr></thead>
           <tbody>
