@@ -83,3 +83,26 @@ class GatewayStoreProtocol(Protocol):
         model: Optional[str] = None,
         limit: int = 5000,
     ) -> List[Dict[str, Any]]: ...
+    def get_telemetry_by_event_id(self, event_id: str) -> Optional[Dict[str, Any]]: ...
+    def upsert_user_feedback(
+        self,
+        *,
+        event_id: str,
+        user_id: str,
+        ou_id: str,
+        model: str = "",
+        function_name: str = "general_chat",
+        task_completed: bool,
+        rating: Optional[int] = None,
+        outcome_category: str = "resolved",
+        correction_note: str = "",
+        timestamp_utc: Optional[str] = None,
+    ) -> Dict[str, Any]: ...
+    def query_user_feedback(
+        self,
+        since_utc: Optional[str] = None,
+        ou_id: Optional[str] = None,
+        function_name: Optional[str] = None,
+        model: Optional[str] = None,
+        limit: int = 10000,
+    ) -> List[Dict[str, Any]]: ...

@@ -694,4 +694,12 @@ def create_admin_router(pipeline: GatewayPipeline) -> APIRouter:
     def update_quality_policy(body: Dict[str, Any]) -> Dict[str, Any]:
         return pipeline.store.set_policy("quality_policy", body)
 
+    @router.get("/policy/input-quality")
+    def get_input_quality_policy() -> Dict[str, Any]:
+        return pipeline.store.get_policy("input_quality_policy")
+
+    @router.put("/policy/input-quality")
+    def update_input_quality_policy(body: Dict[str, Any]) -> Dict[str, Any]:
+        return pipeline.store.set_policy("input_quality_policy", body)
+
     return router

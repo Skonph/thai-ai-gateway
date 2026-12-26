@@ -31,11 +31,13 @@ DEFAULT_VALUE_ROUTING_POLICY: Dict[str, Any] = {
     "cost_exponent_alpha": 0.65,
     "min_quality_floor": 0.70,
     "prior_smoothing_k": 5,
+    "feedback_smoothing_k": 5,
     "lookback_days": 30,
     "weights": {
         "quality": 0.40,
         "reliability": 0.25,
-        "first_pass": 0.20,
+        "first_pass": 0.10,
+        "task_completion": 0.10,
         "latency": 0.15,
     },
     "latency_target_ms": 1000.0,
@@ -72,24 +74,28 @@ def compute_composite_performance(
     first_pass_rate: float,
     latency_ms: float,
     policy: Optional[Dict[str, Any]] = None,
+    task_completion_rate: Optional[float] = None,
 ) -> Dict[str, float]:
     pol = merge_value_policy(policy)
     w = pol["weights"]
     w_q = float(w.get("quality", 0.40))
     w_r = float(w.get("reliability", 0.25))
-    w_f = float(w.get("first_pass", 0.20))
+    w_f = float(w.get("first_pass", 0.10))
+    w_t = float(w.get("task_completion", 0.10)) if task_completion_rate is not None else 0.0
     w_l = float(w.get("latency", 0.15))
-    w_sum = max(w_q + w_r + w_f + w_l, 1e-9)
+    w_sum = max(w_q + w_r + w_f + w_t + w_l, 1e-9)
 
     lat_u = latency_utility(
         float(latency_ms),
         float(pol.get("latency_target_ms", 1000.0)),
         float(pol.get("latency_max_ms", 5000.0)),
     )
+    tc_val = max(0.0, min(1.0, float(task_completion_rate))) if task_completion_rate is not None else 0.0
     score = (
         w_q * max(0.0, min(1.0, float(quality)))
         + w_r * max(0.0, min(1.0, float(reliability)))
         + w_f * max(0.0, min(1.0, float(first_pass_rate)))
+        + w_t * tc_val
         + w_l * lat_u
     ) / w_sum
     return {
@@ -172,6 +178,20 @@ class ModelValueEngine:
         days = int(lookback_days if lookback_days is not None else pol.get("lookback_days", 30))
         since_utc = (datetime.now(timezone.utc) - timedelta(days=max(days, 1))).isoformat()
         rows = self.store.query_model_value_telemetry(since_utc=since_utc, ou_id=ou_id, tier=tier, limit=10000)
+        fb_rows = self.store.query_user_feedback(since_utc=since_utc, ou_id=ou_id, limit=10000)
+        fb_by_model: Dict[str, Dict[str, Any]] = {}
+        for fb in fb_rows:
+            fm = str(fb.get("model") or "")
+            if not fm:
+                continue
+            fmb = fb_by_model.setdefault(
+                fm, {"count": 0, "completed": 0, "rating_sum": 0, "rating_count": 0}
+            )
+            fmb["count"] += 1
+            fmb["completed"] += 1 if int(fb.get("task_completed", 0)) else 0
+            if fb.get("rating") is not None:
+                fmb["rating_sum"] += int(fb["rating"])
+                fmb["rating_count"] += 1
 
         agg: Dict[str, Dict[str, Any]] = {}
         for r in rows:
@@ -207,6 +227,7 @@ class ModelValueEngine:
             bucket["sum_opt_savings"] += float(r.get("optimizer_savings_usd", 0.0))
 
         k = max(0, int(pol.get("prior_smoothing_k", 5)))
+        fb_k = max(0, int(pol.get("feedback_smoothing_k", 5)))
         alpha = float(pol.get("cost_exponent_alpha", 0.65))
         penalties = self.health_adjuster.get_penalties() if self.health_adjuster else {}
 
@@ -259,9 +280,28 @@ class ModelValueEngine:
                 total_save = 0.0
                 total_opt_save = 0.0
 
+            fmb = fb_by_model.get(mid)
+            fb_count = int(fmb["count"]) if fmb else 0
+            fb_completed = int(fmb["completed"]) if fmb else 0
+            verified_tc_rate = round(fb_completed / fb_count, 4) if fb_count > 0 else None
+            avg_rating = (
+                round(fmb["rating_sum"] / fmb["rating_count"], 2)
+                if (fmb and fmb["rating_count"] > 0)
+                else None
+            )
+            tc_denom = float(fb_k + fb_count) if (fb_k + fb_count) > 0 else 1.0
+            smoothed_tc = (fb_k * smoothed_fp + fb_completed) / tc_denom if fb_count > 0 else smoothed_fp
+
             penalty = float(penalties.get(mid, 0.0))
             eff_rel = max(0.0, min(1.0, smoothed_rel - penalty))
-            comp = compute_composite_performance(smoothed_q, eff_rel, smoothed_fp, smoothed_lat, pol)
+            comp = compute_composite_performance(
+                smoothed_q,
+                eff_rel,
+                smoothed_fp,
+                smoothed_lat,
+                pol,
+                task_completion_rate=smoothed_tc,
+            )
             comp_perf = comp["composite_performance"]
             cost_floor = max(smoothed_cost_1k, 1e-6)
             cost_1k_thb = smoothed_cost_1k * self.pricing.thb_per_usd
@@ -281,6 +321,10 @@ class ModelValueEngine:
                 "quality_score": round(smoothed_q, 4),
                 "reliability_score": round(eff_rel, 4),
                 "first_pass_rate": round(smoothed_fp, 4),
+                "feedback_count": fb_count,
+                "verified_task_completion_rate": verified_tc_rate,
+                "smoothed_task_completion_rate": round(smoothed_tc, 4),
+                "avg_user_rating": avg_rating,
                 "avg_latency_ms": round(smoothed_lat, 2),
                 "latency_utility": comp["latency_utility"],
                 "health_penalty": round(penalty, 4),
@@ -325,6 +369,9 @@ class ModelValueEngine:
         effective_cost_usd: float,
         optimizer_savings_usd: float = 0.0,
         routing_objective: str = "balanced_value",
+        event_id: str = "",
+        function_name: str = "general_chat",
+        user_id: str = "",
         timestamp_utc: Optional[str] = None,
     ) -> Dict[str, Any]:
         pol = self.get_policy()
@@ -359,6 +406,9 @@ class ModelValueEngine:
             routing_savings_usd=routing_savings_usd,
             optimizer_savings_usd=float(optimizer_savings_usd),
             routing_objective=routing_objective,
+            event_id=str(event_id or ""),
+            function_name=str(function_name or "general_chat"),
+            user_id=str(user_id or ""),
             timestamp_utc=timestamp_utc,
         )
 
@@ -393,6 +443,10 @@ class ModelValueEngine:
         days_clamped = max(1, min(365, int(days)))
         since_utc = (datetime.now(timezone.utc) - timedelta(days=days_clamped)).isoformat()
         rows = self.store.query_model_value_telemetry(since_utc=since_utc, ou_id=ou_id, tier=tier, limit=10000)
+        fb_rows = self.store.query_user_feedback(since_utc=since_utc, ou_id=ou_id, limit=10000)
+        fb_by_event: Dict[str, Dict[str, Any]] = {
+            str(fb["event_id"]): fb for fb in fb_rows if fb.get("event_id")
+        }
         profiles = self.get_model_profiles(lookback_days=days_clamped, ou_id=ou_id, tier=tier, policy=pol)
 
         total_reqs = len(rows)
@@ -423,11 +477,18 @@ class ModelValueEngine:
             avg_perf = 0.0
             val_mult = 1.0
 
-        # Daily trend by ICT date
+        # Daily trend by ICT date + OU showback + Function-level business metrics
         daily_map: Dict[str, Dict[str, Any]] = {}
         ou_map: Dict[str, Dict[str, Any]] = {}
+        func_map: Dict[str, Dict[str, Any]] = {}
+        total_fb = 0
+        total_verified_completed = 0
+        total_est_completed = 0
+        total_rated = 0
+        total_satisfied = 0
+
         for r in rows:
-            d = str(r["date_ict"])
+            d = str(r.get("date_ict") or r.get("date_utc") or "")
             db = daily_map.setdefault(
                 d,
                 {
@@ -465,6 +526,45 @@ class ModelValueEngine:
             ob["optimizer_savings_usd"] += float(r.get("optimizer_savings_usd", 0.0))
             ob["quality_sum"] += float(r["quality_score"])
 
+            fn_name = str(r.get("function_name") or "general_chat")
+            ev_id = str(r.get("event_id") or "")
+            fb = fb_by_event.get(ev_id) if ev_id else None
+            fn_b = func_map.setdefault(
+                fn_name,
+                {
+                    "function_name": fn_name,
+                    "requests": 0,
+                    "actual_spend_usd": 0.0,
+                    "feedback_count": 0,
+                    "verified_completed_tasks": 0,
+                    "estimated_completed_tasks": 0,
+                    "rated_count": 0,
+                    "satisfied_count": 0,
+                },
+            )
+            fn_b["requests"] += 1
+            fn_b["actual_spend_usd"] += float(r["effective_cost_usd"])
+            if fb is not None:
+                is_done = bool(int(fb.get("task_completed", 0)))
+                fn_b["feedback_count"] += 1
+                total_fb += 1
+                if is_done:
+                    fn_b["verified_completed_tasks"] += 1
+                    fn_b["estimated_completed_tasks"] += 1
+                    total_verified_completed += 1
+                    total_est_completed += 1
+                if fb.get("rating") is not None:
+                    r_val = int(fb["rating"])
+                    fn_b["rated_count"] += 1
+                    total_rated += 1
+                    if r_val >= 4:
+                        fn_b["satisfied_count"] += 1
+                        total_satisfied += 1
+            else:
+                if int(r["succeeded"]) and int(r["first_pass_ok"]):
+                    fn_b["estimated_completed_tasks"] += 1
+                    total_est_completed += 1
+
         daily_trend = [
             {
                 "date_ict": b["date_ict"],
@@ -478,6 +578,33 @@ class ModelValueEngine:
         ]
 
         fx = self.pricing.thb_per_usd
+        by_function: List[Dict[str, Any]] = []
+        for b in sorted(func_map.values(), key=lambda x: x["actual_spend_usd"], reverse=True):
+            reqs = max(1, b["requests"])
+            est_done = b["estimated_completed_tasks"]
+            fb_c = b["feedback_count"]
+            cost_fn_usd = b["actual_spend_usd"] / reqs
+            cost_done_usd = (b["actual_spend_usd"] / est_done) if est_done > 0 else None
+            by_function.append(
+                {
+                    "function_name": b["function_name"],
+                    "requests": b["requests"],
+                    "actual_spend_usd": round(b["actual_spend_usd"], 6),
+                    "actual_spend_thb": round(b["actual_spend_usd"] * fx, 4),
+                    "cost_per_function_usd": round(cost_fn_usd, 6),
+                    "cost_per_function_thb": round(cost_fn_usd * fx, 4),
+                    "feedback_count": fb_c,
+                    "verified_completed_tasks": b["verified_completed_tasks"],
+                    "estimated_completed_tasks": est_done,
+                    "verified_task_completion_rate": round(b["verified_completed_tasks"] / fb_c, 4) if fb_c > 0 else None,
+                    "task_completion_rate": round(est_done / reqs, 4),
+                    "cost_per_completed_task_usd": round(cost_done_usd, 6) if cost_done_usd is not None else None,
+                    "cost_per_completed_task_thb": round(cost_done_usd * fx, 4) if cost_done_usd is not None else None,
+                    "user_satisfaction_rate": (
+                        round(b["satisfied_count"] / b["rated_count"], 4) if b["rated_count"] > 0 else None
+                    ),
+                }
+            )
         ou_showback = []
         for b in sorted(ou_map.values(), key=lambda x: x["savings_usd"] + x["optimizer_savings_usd"], reverse=True):
             tot_s = b["savings_usd"] + b["optimizer_savings_usd"]
@@ -567,8 +694,25 @@ class ModelValueEngine:
                 "first_pass_rate": round(avg_fp, 4),
                 "avg_latency_ms": round(avg_lat, 2),
                 "value_multiplier_vs_baseline": val_mult,
+                "feedback_count": total_fb,
+                "verified_task_completion_rate": (
+                    round(total_verified_completed / total_fb, 4) if total_fb > 0 else None
+                ),
+                "overall_task_completion_rate": (
+                    round(total_est_completed / total_reqs, 4) if total_reqs > 0 else 0.0
+                ),
+                "avg_cost_per_completed_task_usd": (
+                    round(actual_usd / total_est_completed, 6) if total_est_completed > 0 else None
+                ),
+                "avg_cost_per_completed_task_thb": (
+                    round((actual_usd / total_est_completed) * fx, 4) if total_est_completed > 0 else None
+                ),
+                "user_satisfaction_rate": (
+                    round(total_satisfied / total_rated, 4) if total_rated > 0 else None
+                ),
             },
             "models": models_sorted,
+            "by_function": by_function,
             "daily_trend": daily_trend,
             "ou_showback": ou_showback,
             "recommendations": recommendations,

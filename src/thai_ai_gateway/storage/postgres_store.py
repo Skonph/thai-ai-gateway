@@ -176,7 +176,24 @@ class PostgresGatewayStore:
             baseline_cost_usd DOUBLE PRECISION NOT NULL,
             routing_savings_usd DOUBLE PRECISION NOT NULL,
             routing_savings_thb DOUBLE PRECISION NOT NULL,
-            routing_objective TEXT NOT NULL
+            routing_objective TEXT NOT NULL,
+            event_id TEXT NOT NULL DEFAULT '',
+            function_name TEXT NOT NULL DEFAULT 'general_chat',
+            user_id TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS user_feedback (
+            feedback_id TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL UNIQUE,
+            timestamp_utc TEXT NOT NULL,
+            date_ict TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            ou_id TEXT NOT NULL,
+            model TEXT NOT NULL DEFAULT '',
+            function_name TEXT NOT NULL DEFAULT 'general_chat',
+            task_completed INTEGER NOT NULL,
+            rating INTEGER,
+            outcome_category TEXT NOT NULL DEFAULT 'resolved',
+            correction_note TEXT NOT NULL DEFAULT ''
         );
         """
         with self._conn.cursor() as cur:
@@ -418,6 +435,9 @@ class PostgresGatewayStore:
         now_dt = datetime.now(timezone.utc)
         row.setdefault("timestamp_utc", now_dt.isoformat())
         row.setdefault("date_utc", now_dt.strftime("%Y-%m-%d"))
+        row.setdefault("event_id", "")
+        row.setdefault("function_name", "general_chat")
+        row.setdefault("user_id", "")
         with self._lock:
             try:
                 with self._conn.cursor() as cur:
@@ -425,8 +445,9 @@ class PostgresGatewayStore:
                         "INSERT INTO model_value_telemetry (record_id, timestamp_utc, date_utc, ou_id, model, provider, tier, "
                         "task_complexity, quality_score, groundedness_score, first_pass_ok, repaired, succeeded, latency_ms, "
                         "prompt_tokens, completion_tokens, effective_cost_usd, optimizer_savings_usd, baseline_model, "
-                        "baseline_cost_usd, routing_savings_usd, routing_savings_thb, routing_objective) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        "baseline_cost_usd, routing_savings_usd, routing_savings_thb, routing_objective, "
+                        "event_id, function_name, user_id) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                         (
                             row["record_id"], row["timestamp_utc"], row["date_utc"], row["ou_id"], row["model"],
                             row["provider"], row["tier"], row["task_complexity"], float(row["quality_score"]),
@@ -436,6 +457,7 @@ class PostgresGatewayStore:
                             float(row["effective_cost_usd"]), float(row.get("optimizer_savings_usd", 0.0)),
                             row["baseline_model"], float(row["baseline_cost_usd"]), float(row["routing_savings_usd"]),
                             float(row["routing_savings_thb"]), row["routing_objective"],
+                            str(row["event_id"]), str(row["function_name"]), str(row["user_id"]),
                         ),
                     )
                 self._conn.commit()
@@ -471,6 +493,120 @@ class PostgresGatewayStore:
         with self._lock, self._conn.cursor() as cur:
             cur.execute(
                 f"SELECT * FROM model_value_telemetry{where_sql} ORDER BY timestamp_utc DESC LIMIT %s",  # nosec B608
+                tuple(params),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_telemetry_by_event_id(self, event_id: str) -> Optional[Dict[str, Any]]:
+        if not event_id:
+            return None
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute("SELECT * FROM model_value_telemetry WHERE event_id = %s LIMIT 1", (event_id,))
+            row = cur.fetchone()
+            if row:
+                return dict(row)
+            cur.execute(
+                "SELECT event_id, user_id, ou_id, model, timestamp_utc FROM traffic_logs WHERE event_id = %s LIMIT 1",
+                (event_id,),
+            )
+            tlog = cur.fetchone()
+            return dict(tlog) if tlog else None
+
+    def upsert_user_feedback(
+        self,
+        *,
+        event_id: str,
+        user_id: str,
+        ou_id: str,
+        model: str = "",
+        function_name: str = "general_chat",
+        task_completed: bool,
+        rating: Optional[int] = None,
+        outcome_category: str = "resolved",
+        correction_note: str = "",
+        timestamp_utc: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        ts_dt = (
+            datetime.fromisoformat(timestamp_utc.replace("Z", "+00:00"))
+            if timestamp_utc
+            else datetime.now(timezone.utc)
+        )
+        if ts_dt.tzinfo is None:
+            ts_dt = ts_dt.replace(tzinfo=timezone.utc)
+        ts_iso = ts_dt.astimezone(timezone.utc).isoformat()
+        date_ict = (ts_dt.astimezone(timezone.utc) + timedelta(hours=7)).strftime("%Y-%m-%d")
+        fb_id = f"fb_{uuid.uuid4().hex[:14]}"
+        norm_rating = int(rating) if rating is not None else None
+        norm_func = str(function_name or "general_chat")
+        with self._lock:
+            try:
+                with self._conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO user_feedback (feedback_id, event_id, timestamp_utc, date_ict, user_id, ou_id, "
+                        "model, function_name, task_completed, rating, outcome_category, correction_note) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                        "ON CONFLICT (event_id) DO UPDATE SET "
+                        "timestamp_utc = EXCLUDED.timestamp_utc, date_ict = EXCLUDED.date_ict, "
+                        "user_id = EXCLUDED.user_id, ou_id = EXCLUDED.ou_id, model = EXCLUDED.model, "
+                        "function_name = EXCLUDED.function_name, task_completed = EXCLUDED.task_completed, "
+                        "rating = EXCLUDED.rating, outcome_category = EXCLUDED.outcome_category, "
+                        "correction_note = EXCLUDED.correction_note "
+                        "RETURNING feedback_id",
+                        (
+                            fb_id, event_id, ts_iso, date_ict, user_id, ou_id,
+                            model, norm_func, 1 if task_completed else 0, norm_rating,
+                            outcome_category, correction_note,
+                        ),
+                    )
+                    ret = cur.fetchone()
+                    if ret:
+                        fb_id = str(ret["feedback_id"])
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return {
+            "feedback_id": fb_id,
+            "event_id": event_id,
+            "timestamp_utc": ts_iso,
+            "date_ict": date_ict,
+            "user_id": user_id,
+            "ou_id": ou_id,
+            "model": model,
+            "function_name": norm_func,
+            "task_completed": bool(task_completed),
+            "rating": norm_rating,
+            "outcome_category": outcome_category,
+            "correction_note": correction_note,
+        }
+
+    def query_user_feedback(
+        self,
+        since_utc: Optional[str] = None,
+        ou_id: Optional[str] = None,
+        function_name: Optional[str] = None,
+        model: Optional[str] = None,
+        limit: int = 10000,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if since_utc:
+            clauses.append("timestamp_utc >= %s")
+            params.append(since_utc)
+        if ou_id:
+            clauses.append("ou_id = %s")
+            params.append(ou_id)
+        if function_name:
+            clauses.append("function_name = %s")
+            params.append(function_name)
+        if model:
+            clauses.append("model = %s")
+            params.append(model)
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(int(limit))
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute(
+                f"SELECT * FROM user_feedback{where_sql} ORDER BY timestamp_utc DESC LIMIT %s",  # nosec B608
                 tuple(params),
             )
             return [dict(r) for r in cur.fetchall()]

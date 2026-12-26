@@ -1234,28 +1234,74 @@ class ComplianceReportGenerator:
             "NON_COMPLIANT": "#DC2626",
         }.get(report["posture_status"], "#334155")
 
+        hmac_signed = bool(att.get("hmac_signed"))
+        hmac_sig = str(att.get("signature_hmac_sha256") or "")
+        hmac_badge_bg = "#059669" if hmac_signed else "#475569"
+        hmac_badge_label = "HMAC-SHA256 SIGNED" if hmac_signed else "UNSIGNED (SHA-256 ONLY)"
+        genesis_hash = str(chain.get("genesis_hash") or "-")
+        head_hash = str(chain.get("head_hash") or "-")
+        checked_records = int(chain.get("checked_records", 0))
+
         control_rows = "".join(
             f"<tr><td><code>{e(c['control_id'])}</code></td><td>{e(c['framework'])}</td>"
             f"<td>{e(c['clause'])}</td><td><b>{e(c['status'])}</b></td>"
             f"<td>{c['triggered_events_in_period']}</td><td>{e(c['finding'])}</td></tr>"
             for c in report.get("controls", [])
         )
+
+        violations_all = report.get("violations_summary", [])
         violation_rows = "".join(
             f"<tr><td><code>{e(v['violation_id'])}</code></td><td>{e(v['severity'].upper())}</td>"
             f"<td>{e(v['category'])}</td><td>{e(v['status'])}</td>"
             f"<td>{e(v['user_id'])}</td><td><code>{e(', '.join(v.get('statutes') or []))}</code></td>"
             f"<td>{e(v.get('external_ticket_ref') or '-')}</td></tr>"
-            for v in report.get("violations_summary", [])[:50]
+            for v in violations_all[:50]
         ) or "<tr><td colspan='7'>No policy violations recorded in scope.</td></tr>"
+        violation_trunc = (
+            f"<p class='trunc-note'>Showing 50 of {len(violations_all)} records — export JSON or CSV for the complete ledger.</p>"
+            if len(violations_all) > 50
+            else ""
+        )
 
+        remediations_all = report.get("remediation_executions_summary", [])
+        remediation_rows = "".join(
+            f"<tr><td><code>{e(r.get('execution_id', ''))}</code></td>"
+            f"<td><code>{e(r.get('violation_id', ''))}</code></td>"
+            f"<td><code>{e(r.get('action_type', ''))}</code></td>"
+            f"<td>{e(r.get('mode', ''))}</td>"
+            f"<td><b>{e(r.get('status', ''))}</b></td>"
+            f"<td>{e(r.get('target_ref') or '-')}</td>"
+            f"<td>{e(r.get('external_ref') or '-')}</td>"
+            f"<td>{e(r.get('created_at') or '-')}</td></tr>"
+            for r in remediations_all[:50]
+        ) or "<tr><td colspan='8'>No remediation executions recorded in scope.</td></tr>"
+        remediation_trunc = (
+            f"<p class='trunc-note'>Showing 50 of {len(remediations_all)} records — export JSON or CSV for the complete ledger.</p>"
+            if len(remediations_all) > 50
+            else ""
+        )
+
+        evidence_all = report.get("evidence_records", [])
         evidence_rows = "".join(
             f"<tr><td>{ev['seq']}</td><td><code>{e(ev['event_id'])}</code></td>"
             f"<td>{e(ev['timestamp_ict'])}</td><td>{e(ev['user_id'])}</td>"
             f"<td>{e(ev['action'])}</td><td><code>{e(', '.join(ev.get('statutes') or []) or '-')}</code></td>"
             f"<td>{'YES' if ev.get('legal_hold') else 'no'}</td>"
             f"<td><code>{e(str(ev.get('record_hash', ''))[:16])}...</code></td></tr>"
-            for ev in report.get("evidence_records", [])[:50]
+            for ev in evidence_all[:50]
         ) or "<tr><td colspan='8'>No audit records in scope.</td></tr>"
+        evidence_trunc = (
+            f"<p class='trunc-note'>Showing 50 of {len(evidence_all)} records — export JSON or CSV for the complete ledger.</p>"
+            if len(evidence_all) > 50
+            else ""
+        )
+
+        hmac_line = (
+            f"<div><strong>HMAC-SHA256 Signature:</strong> "
+            f"<code class='dark-code'>{e(hmac_sig)}</code></div>"
+            if hmac_signed
+            else "<div><strong>HMAC-SHA256 Signature:</strong> <span style='color:#94a3b8;'>Not configured (set COMPLIANCE_REPORT_SIGNING_SECRET to enable cryptographic signing)</span></div>"
+        )
 
         return f"""<!DOCTYPE html>
 <html lang="en">
@@ -1263,40 +1309,66 @@ class ComplianceReportGenerator:
 <meta charset="utf-8" />
 <title>Compliance Evidence Report {e(report['report_id'])}</title>
 <style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 32px auto; max-width: 1080px; line-height: 1.45; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 32px auto; max-width: 1120px; line-height: 1.45; }}
   h1, h2 {{ color: #0f172a; margin-top: 24px; }}
   .banner {{ background: #0f172a; color: #f8fafc; padding: 20px 24px; border-radius: 10px; border-left: 6px solid {posture_color}; }}
-  .meta {{ font-size: 12px; color: #cbd5e1; margin-top: 6px; }}
-  .grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 18px 0; }}
+  .meta {{ font-size: 12px; color: #cbd5e1; margin-top: 8px; line-height: 1.65; }}
+  .dark-code {{ background: #1e293b; color: #38bdf8; padding: 1px 5px; border-radius: 3px; font-size: 11px; word-break: break-all; }}
+  .attest-bar {{ background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 10px 14px; margin-top: 12px; font-size: 11px; color: #e2e8f0; line-height: 1.7; }}
+  .badge {{ display: inline-block; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 11px; color: #fff; }}
+  .btn-print {{ background: #ffffff; color: #0f172a; border: none; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; margin-left: 8px; }}
+  .btn-print:hover {{ background: #e2e8f0; }}
+  .grid {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin: 18px 0; }}
+  @media (max-width: 900px) {{ .grid {{ grid-template-columns: repeat(3, 1fr); }} }}
   .card {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }}
-  .card .lbl {{ font-size: 11px; color: #64748b; text-transform: uppercase; }}
+  .card .lbl {{ font-size: 10px; color: #64748b; text-transform: uppercase; letter-spacing: .04em; }}
   .card .val {{ font-size: 20px; font-weight: 700; margin-top: 4px; }}
   table {{ width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }}
   th, td {{ border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }}
   th {{ background: #f1f5f9; }}
   code {{ background: #f1f5f9; padding: 1px 4px; border-radius: 3px; font-size: 11px; }}
-  @media print {{ body {{ margin: 12px; }} .no-print {{ display: none; }} }}
+  .trunc-note {{ font-size: 11px; color: #64748b; font-style: italic; margin: 6px 0 0 0; }}
+  .signoff {{ margin-top: 28px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 16px 20px; background: #f8fafc; page-break-inside: avoid; }}
+  .signoff-grid {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 28px; margin-top: 14px; }}
+  .sig-line {{ border-bottom: 1px solid #334155; height: 28px; margin-bottom: 4px; }}
+  .sig-label {{ font-size: 11px; color: #475569; }}
+  @media print {{ body {{ margin: 12px; }} .no-print {{ display: none !important; }} .grid {{ grid-template-columns: repeat(6, 1fr); }} }}
 </style>
 </head>
 <body>
   <div class="banner">
-    <div style="display:flex;justify-content:space-between;align-items:center;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
       <div>
         <div style="font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#94a3b8;">Thai Enterprise AI Gateway • Audit Evidence Dossier</div>
         <h1 style="color:#ffffff;margin:4px 0 0 0;font-size:20px;">Compliance Report {e(report['report_id'])} ({e(report['framework'])})</h1>
       </div>
-      <div style="background:{posture_color};color:#fff;padding:6px 12px;border-radius:999px;font-weight:700;font-size:12px;">{e(report['posture_status'])}</div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="badge" style="background:{hmac_badge_bg};">{e(hmac_badge_label)}</span>
+        <span class="badge" style="background:{posture_color};">{e(report['posture_status'])}</span>
+        <button type="button" class="btn-print no-print" onclick="window.print()">Print / Save as PDF</button>
+      </div>
     </div>
     <div class="meta">
       Generated UTC: {e(report['created_at_utc'])} by {e(report['generated_by'])} |
       Window: {e(str(scope.get('period_start_utc')))} → {e(str(scope.get('period_end_utc')))} |
-      Evidence SHA-256: <code style="background:#1e293b;color:#38bdf8;">{e(str(att.get('evidence_sha256', '')))}</code>
+      Gateway v{e(str(report.get('gateway_version', '')))}
+    </div>
+    <div class="attest-bar">
+      <div><strong>Evidence SHA-256:</strong> <code class="dark-code">{e(str(att.get('evidence_sha256', '')))}</code></div>
+      {hmac_line}
+      <div>
+        <strong>CCA Sec. 26 Hash Chain ({checked_records} records):</strong>
+        genesis=<code class="dark-code">{e(genesis_hash)}</code> |
+        head=<code class="dark-code">{e(head_hash)}</code>
+      </div>
     </div>
   </div>
 
   <div class="grid">
     <div class="card"><div class="lbl">Audited Events</div><div class="val">{s['total_events']}</div></div>
     <div class="card"><div class="lbl">Blocked / Denied</div><div class="val">{s['blocked_events']}</div></div>
+    <div class="card"><div class="lbl">PII Detections (Redacted)</div><div class="val">{s.get('pii_events_detected', 0)}</div></div>
+    <div class="card"><div class="lbl">Active Legal Holds</div><div class="val">{s.get('legal_hold_events', 0)}</div></div>
     <div class="card"><div class="lbl">Policy Violations (Open)</div><div class="val">{s['total_violations']} ({s['open_violations']})</div></div>
     <div class="card"><div class="lbl">SHA-256 Audit Chain</div><div class="val" style="color:{'#059669' if chain.get('valid') else '#DC2626'};">{'VALID' if chain.get('valid') else 'BROKEN'}</div></div>
   </div>
@@ -1312,12 +1384,40 @@ class ComplianceReportGenerator:
     <thead><tr><th>Violation ID</th><th>Severity</th><th>Category</th><th>Status</th><th>User</th><th>Statutes</th><th>Ticket Ref</th></tr></thead>
     <tbody>{violation_rows}</tbody>
   </table>
+  {violation_trunc}
 
-  <h2>3. Redacted CCA Sec. 26 Audit Evidence Ledger</h2>
+  <h2>3. Closed-Loop Remediation Executions</h2>
+  <table>
+    <thead><tr><th>Execution ID</th><th>Violation ID</th><th>Action Type</th><th>Mode</th><th>Status</th><th>Target</th><th>External Ref</th><th>Created (UTC)</th></tr></thead>
+    <tbody>{remediation_rows}</tbody>
+  </table>
+  {remediation_trunc}
+
+  <h2>4. Redacted CCA Sec. 26 Audit Evidence Ledger</h2>
   <table>
     <thead><tr><th>Seq</th><th>Event ID</th><th>Timestamp (ICT)</th><th>User</th><th>Action</th><th>Statutes</th><th>Legal Hold</th><th>Record Hash</th></tr></thead>
     <tbody>{evidence_rows}</tbody>
   </table>
+  {evidence_trunc}
+
+  <div class="signoff">
+    <h2 style="margin-top:0;font-size:15px;">Auditor &amp; DPO Attestation Sign-Off</h2>
+    <p style="font-size:11px;color:#475569;margin:4px 0 0 0;">
+      I attest that the controls, violation dispositions, and CCA B.E. 2560 Sec. 26 hash-chained evidence bundle referenced by
+      <code>{e(report['report_id'])}</code> (SHA-256: <code>{e(str(att.get('evidence_sha256', ''))[:32])}...</code>)
+      have been reviewed for regulatory accuracy and completeness.
+    </p>
+    <div class="signoff-grid">
+      <div>
+        <div class="sig-line"></div>
+        <div class="sig-label"><strong>Data Protection Officer (DPO)</strong> — Name, Signature &amp; Date</div>
+      </div>
+      <div>
+        <div class="sig-line"></div>
+        <div class="sig-label"><strong>Security / Compliance Reviewer</strong> — Name, Signature &amp; Date</div>
+      </div>
+    </div>
+  </div>
 </body>
 </html>
 """

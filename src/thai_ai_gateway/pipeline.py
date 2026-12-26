@@ -9,6 +9,7 @@ Connects:
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from typing import Any, Callable, Dict, Iterator, List, Optional
@@ -22,6 +23,8 @@ from .finops.quota_broker import AuthContext, KeySuspendedError, QuotaBroker
 from .finops.value_engine import ModelValueEngine, VALID_OPTIMIZATION_OBJECTIVES
 from .observability.monitor import ObservabilityMonitor
 from .optimizer.token_optimizer import TokenOptimizer, _embed_384, estimate_tokens
+from .quality.chunker import VALID_CHUNKING_STRATEGIES, chunk_document
+from .quality.input_quality import InputQualityEngine
 from .quality.prompt_templates import render_prompt_template
 from .quality.quality_gate import QualityGate
 from .routing.ensembler import VALID_ROUTING_STRATEGIES
@@ -106,6 +109,25 @@ class GatewayPipeline:
         )
         self.monitor.value_engine = self.value_engine
         self.quality_gate = QualityGate()
+        self.input_quality = InputQualityEngine()
+
+    @staticmethod
+    def _sanitize_function_name(
+        function_name: Optional[str] = None,
+        prompt_template_id: Optional[str] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        raw = (function_name or "").strip()
+        if not raw and prompt_template_id:
+            raw = prompt_template_id.strip()
+        if not raw and tools:
+            first = tools[0] if isinstance(tools[0], dict) else {}
+            fn = first.get("function") if isinstance(first.get("function"), dict) else first
+            raw = str(fn.get("name") or "").strip()
+        if not raw:
+            return "general_chat"
+        slug = re.sub(r"[^a-z0-9_.:-]+", "_", raw.lower()).strip("_")
+        return (slug[:64] or "general_chat")
 
     def process_chat(
         self,
@@ -128,10 +150,17 @@ class GatewayPipeline:
         response_schema: Optional[Dict[str, Any]] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
         tool_choice: Optional[Any] = None,
+        function_name: Optional[str] = None,
         source_ip: str = "127.0.0.1",
         endpoint: str = "/v1/chat/completions",
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
+        turn_event_id = f"evt-{uuid.uuid4().hex[:16]}"
+        effective_function = self._sanitize_function_name(
+            function_name=function_name,
+            prompt_template_id=prompt_template_id,
+            tools=tools,
+        )
 
         # 1. Authenticate Virtual Key
         try:
@@ -151,6 +180,7 @@ class GatewayPipeline:
         threat_packs_policy = self.store.get_policy("threat_packs_policy")
         resilience_policy = self.store.get_policy("resilience_policy")
         quality_policy = self.store.get_policy("quality_policy")
+        input_quality_policy = self.store.get_policy("input_quality_policy")
         value_routing_policy = self.value_engine.get_policy()
         retention_days = int(compliance_policy.get("traffic_log_retention_days", 90))
 
@@ -427,12 +457,19 @@ class GatewayPipeline:
                 remediation=rem,
             )
 
+        # 5b. Bilingual Input Quality & Normalization Engine (runs AFTER security preflight & PII protection)
+        cleaned_msgs, cleaned_chunks, input_quality_report = self.input_quality.process_messages_and_chunks(
+            messages=sanitized_messages,
+            rag_chunks=sanitized_chunks,
+            policy=input_quality_policy,
+        )
+
         # 6. 5-Stage Quality-Preserving Token Optimizer + ACL Semantic Cache
         effective_cache_control = "no-cache" if (prompt_template_id or response_schema or template_vars) else cache_control
         opt_report, cache_hit = self.optimizer.optimize(
-            messages=sanitized_messages,
+            messages=cleaned_msgs,
             system_prompt=sanitized_sys,
-            rag_chunks=sanitized_chunks,
+            rag_chunks=cleaned_chunks,
             policy=optimizer_policy,
             ou_id=ou_id,
             acl_groups=acl_groups,
@@ -856,6 +893,9 @@ class GatewayPipeline:
                 effective_cost_usd=eff_cost_total,
                 optimizer_savings_usd=eff_opt_saved,
                 routing_objective=effective_objective,
+                event_id=turn_event_id,
+                function_name=effective_function,
+                user_id=user_id,
             )
             rdec = prov_res.routing_decision or {}
             prof_used = (live_value_profiles or {}).get(model_used) or {}
@@ -938,6 +978,8 @@ class GatewayPipeline:
             "citations_count": len(quality_telemetry["citations"]),
         }
 
+        evt_metadata["input_quality"] = input_quality_report
+        evt_metadata["function_name"] = effective_function
         evt = self.audit.log_event(
             user_id=user_id,
             ou_id=ou_id,
@@ -955,6 +997,7 @@ class GatewayPipeline:
             latency_ms=latency_ms,
             retention_days=retention_days,
             metadata=evt_metadata,
+            event_id=turn_event_id,
         )
 
         last_sanitized_prompt = next((m["content"] for m in reversed(opt_report.optimized_messages) if m["role"] == "user"), "")
@@ -1035,6 +1078,8 @@ class GatewayPipeline:
             "resilience": resilience_info,
             "value_routing": value_routing_telemetry,
             "quality": quality_telemetry,
+            "input_quality": input_quality_report,
+            "function_name": effective_function,
             "observability": {
                 "quality_score": quality_score,
                 "active_alarms_count": len(active_alarms),
@@ -1747,3 +1792,219 @@ class GatewayPipeline:
             "remediation": resp_insp.remediation,
         }
         return payload
+
+    # ---------------- v1.5.0: Ingestion Prep & User Feedback APIs ----------------
+
+    def prepare_ingestion_chunks(
+        self,
+        *,
+        authorization_header: str,
+        content: str,
+        doc_id: str = "",
+        source: str = "",
+        strategy: str = "hierarchical",
+        chunk_size: int = 550,
+        chunk_overlap: int = 90,
+        semantic_threshold: float = 0.35,
+        redact_pii: bool = True,
+        screen_compliance: bool = True,
+        source_ip: str = "127.0.0.1",
+        endpoint: str = "/v1/ingest/prepare",
+    ) -> Dict[str, Any]:
+        """Clean, chunk, PII-redact, and compliance-screen raw documents prior to RAG indexing."""
+        t0 = time.perf_counter()
+        try:
+            ctx: Optional[AuthContext] = self.broker.authenticate_key(authorization_header)
+        except KeySuspendedError as exc:
+            raise GatewayPipelineError(403, str(exc))
+        if not ctx:
+            raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
+
+        norm_strategy = str(strategy or "hierarchical").strip().lower()
+        if norm_strategy not in VALID_CHUNKING_STRATEGIES:
+            raise GatewayPipelineError(
+                400,
+                f"Invalid chunking strategy '{strategy}'. Must be one of {VALID_CHUNKING_STRATEGIES}",
+            )
+
+        iq_policy = self.store.get_policy("input_quality_policy")
+        pii_policy = self.store.get_policy("pii_policy")
+        compliance_policy = self.store.get_policy("compliance_policy")
+        custom_pii = self.store.list_custom_pii_rules(enabled_only=True) if redact_pii else []
+        custom_bl = self.store.list_custom_blacklist_rules(enabled_only=True) if screen_compliance else []
+        retention_days = int(compliance_policy.get("traffic_log_retention_days", 90))
+
+        chunked = chunk_document(
+            content,
+            strategy=norm_strategy,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            semantic_threshold=semantic_threshold,
+            doc_id=doc_id,
+            source=source,
+            clean_first=True,
+            input_quality_policy=iq_policy,
+        )
+
+        kept_chunks: List[Dict[str, Any]] = []
+        quarantined_chunks: List[Dict[str, Any]] = []
+        pii_redacted_count = 0
+        statutes_seen: List[str] = []
+        pii_summary: List[Dict[str, Any]] = []
+
+        for ch in chunked["chunks"]:
+            ch_text = str(ch["content"])
+            blocked_reasons: List[str] = []
+            if screen_compliance:
+                inj = check_injection_and_blacklist(ch_text, compliance_policy, custom_blacklist=custom_bl)
+                if inj.blocked:
+                    rule_desc = ", ".join(
+                        str(r.get("rule") or r.get("name") or "PROMPT_INJECTION") for r in inj.matched_rules
+                    ) or "PROMPT_INJECTION_OR_SECRET"
+                    blocked_reasons.append(rule_desc)
+                    if "SECURITY_GUARDRAIL" not in statutes_seen:
+                        statutes_seen.append("SECURITY_GUARDRAIL")
+                law = screen_thai_compliance(ch_text, compliance_policy)
+                if law.blocked:
+                    law_desc = ", ".join(law.details) if law.details else "THAI_COMPLIANCE_BLOCK"
+                    blocked_reasons.append(law_desc)
+                    for st in law.statutes_triggered:
+                        if st not in statutes_seen:
+                            statutes_seen.append(st)
+
+            if blocked_reasons:
+                quarantined_chunks.append(
+                    {
+                        "chunk_id": ch["chunk_id"],
+                        "chunk_index": ch["chunk_index"],
+                        "section_path": ch["section_path"],
+                        "reasons": blocked_reasons,
+                    }
+                )
+                continue
+
+            if redact_pii:
+                pii_res = scan_and_protect_pii(ch_text, pii_policy, custom_pii)
+                if pii_res.blocked:
+                    quarantined_chunks.append(
+                        {
+                            "chunk_id": ch["chunk_id"],
+                            "chunk_index": ch["chunk_index"],
+                            "section_path": ch["section_path"],
+                            "reasons": list(pii_res.block_reasons),
+                        }
+                    )
+                    if "THAI_PDPA_PII_POLICY" not in statutes_seen:
+                        statutes_seen.append("THAI_PDPA_PII_POLICY")
+                    continue
+                if pii_res.findings:
+                    ch_text = pii_res.transformed_text
+                    ch = {**ch, "content": ch_text, "char_count": len(ch_text), "estimated_tokens": estimate_tokens(ch_text)}
+                    for f in pii_res.findings:
+                        pii_redacted_count += int(f.count)
+                        pii_summary.append({"category": f.category, "action": f.action, "count": f.count})
+
+            kept_chunks.append(ch)
+
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        evt = self.audit.log_event(
+            user_id=ctx.user["user_id"],
+            ou_id=ctx.ou["ou_id"],
+            key_prefix=ctx.key_prefix,
+            source_ip=source_ip,
+            endpoint=endpoint,
+            action="INGEST_PREPARED",
+            statutes=statutes_seen,
+            pii_summary=pii_summary,
+            provider="Input Quality & Chunker",
+            model=f"chunker:{norm_strategy}",
+            prompt_tokens=estimate_tokens(content),
+            completion_tokens=0,
+            cost_usd=0.0,
+            latency_ms=latency_ms,
+            retention_days=retention_days,
+            metadata={
+                "doc_id": chunked["doc_id"],
+                "strategy": norm_strategy,
+                "chunks_total": chunked["total_chunks"],
+                "chunks_kept": len(kept_chunks),
+                "chunks_quarantined": len(quarantined_chunks),
+                "pii_redacted_count": pii_redacted_count,
+            },
+        )
+        return {
+            "event_id": evt["event_id"],
+            "doc_id": chunked["doc_id"],
+            "source": chunked["source"],
+            "strategy": norm_strategy,
+            "input_quality": chunked["input_quality"],
+            "chunks_total": chunked["total_chunks"],
+            "chunks_kept": len(kept_chunks),
+            "chunks_quarantined": len(quarantined_chunks),
+            "quarantined": quarantined_chunks,
+            "pii_redacted_count": pii_redacted_count,
+            "chunks": kept_chunks,
+        }
+
+    def record_user_feedback(
+        self,
+        *,
+        authorization_header: str,
+        event_id: str,
+        task_completed: bool,
+        rating: Optional[int] = None,
+        outcome_category: str = "resolved",
+        correction_note: str = "",
+        function_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Record authenticated user outcome feedback linked to a gateway event_id."""
+        try:
+            ctx: Optional[AuthContext] = self.broker.authenticate_key(authorization_header)
+        except KeySuspendedError as exc:
+            raise GatewayPipelineError(403, str(exc))
+        if not ctx:
+            raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
+
+        clean_event_id = str(event_id or "").strip()
+        if not clean_event_id:
+            raise GatewayPipelineError(400, "event_id is required")
+
+        if rating is not None and (int(rating) < 1 or int(rating) > 5):
+            raise GatewayPipelineError(400, "rating must be between 1 and 5")
+
+        telem = self.store.get_telemetry_by_event_id(clean_event_id)
+        if not telem:
+            raise GatewayPipelineError(404, f"EVENT_NOT_FOUND: No gateway event found for '{clean_event_id}'")
+
+        caller_user = str(ctx.user["user_id"])
+        caller_ou = str(ctx.ou["ou_id"])
+        caller_role = str(ctx.user.get("role", "member")).lower()
+        target_ou = str(telem.get("ou_id") or "")
+        target_user = str(telem.get("user_id") or "")
+        if target_ou and target_ou != caller_ou and caller_role not in ("admin", "compliance"):
+            raise GatewayPipelineError(403, "Forbidden: event belongs to a different OU")
+        if target_user and target_user != caller_user and caller_role not in ("admin", "compliance"):
+            raise GatewayPipelineError(403, "Forbidden: event belongs to a different user")
+
+        pii_policy = self.store.get_policy("pii_policy")
+        custom_pii = self.store.list_custom_pii_rules(enabled_only=True)
+        raw_note = str(correction_note or "")[:1000]
+        safe_note = scan_and_protect_pii(raw_note, pii_policy, custom_pii).transformed_text if raw_note else ""
+
+        eff_model = str(telem.get("model") or "")
+        eff_func = (
+            self._sanitize_function_name(function_name=function_name)
+            if function_name
+            else str(telem.get("function_name") or "general_chat")
+        )
+        return self.store.upsert_user_feedback(
+            event_id=clean_event_id,
+            user_id=target_user or caller_user,
+            ou_id=target_ou or caller_ou,
+            model=eff_model,
+            function_name=eff_func,
+            task_completed=bool(task_completed),
+            rating=(int(rating) if rating is not None else None),
+            outcome_category=str(outcome_category or "resolved")[:64],
+            correction_note=safe_note,
+        )

@@ -332,10 +332,30 @@ class SqliteGatewayStore:
                 baseline_cost_usd REAL NOT NULL,
                 routing_savings_usd REAL NOT NULL,
                 optimizer_savings_usd REAL NOT NULL DEFAULT 0.0,
-                routing_objective TEXT NOT NULL DEFAULT 'balanced_value'
+                routing_objective TEXT NOT NULL DEFAULT 'balanced_value',
+                event_id TEXT NOT NULL DEFAULT '',
+                function_name TEXT NOT NULL DEFAULT 'general_chat',
+                user_id TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_mvt_model_time ON model_value_telemetry(model, timestamp_utc);
             CREATE INDEX IF NOT EXISTS idx_mvt_date_ou ON model_value_telemetry(date_ict, ou_id);
+
+            CREATE TABLE IF NOT EXISTS user_feedback (
+                feedback_id TEXT PRIMARY KEY,
+                event_id TEXT NOT NULL UNIQUE,
+                timestamp_utc TEXT NOT NULL,
+                date_ict TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                ou_id TEXT NOT NULL,
+                model TEXT NOT NULL DEFAULT '',
+                function_name TEXT NOT NULL DEFAULT 'general_chat',
+                task_completed INTEGER NOT NULL,
+                rating INTEGER,
+                outcome_category TEXT NOT NULL DEFAULT 'resolved',
+                correction_note TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_uf_func_time ON user_feedback(function_name, timestamp_utc);
+            CREATE INDEX IF NOT EXISTS idx_uf_model_time ON user_feedback(model, timestamp_utc);
             """
         )
         # Forward-migrate existing DBs
@@ -350,6 +370,15 @@ class SqliteGatewayStore:
             self._conn.execute("ALTER TABLE virtual_keys ADD COLUMN suspended_until TEXT")
         if "suspension_reason" not in vk_cols:
             self._conn.execute("ALTER TABLE virtual_keys ADD COLUMN suspension_reason TEXT")
+        mvt_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(model_value_telemetry)").fetchall()}
+        if "event_id" not in mvt_cols:
+            self._conn.execute("ALTER TABLE model_value_telemetry ADD COLUMN event_id TEXT NOT NULL DEFAULT ''")
+        if "function_name" not in mvt_cols:
+            self._conn.execute("ALTER TABLE model_value_telemetry ADD COLUMN function_name TEXT NOT NULL DEFAULT 'general_chat'")
+        if "user_id" not in mvt_cols:
+            self._conn.execute("ALTER TABLE model_value_telemetry ADD COLUMN user_id TEXT NOT NULL DEFAULT ''")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_mvt_function_time ON model_value_telemetry(function_name, timestamp_utc)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_mvt_event_id ON model_value_telemetry(event_id)")
         self._conn.commit()
 
     def _seed_defaults(self) -> None:
@@ -367,6 +396,7 @@ class SqliteGatewayStore:
             "compliance_reporting_policy",
             "quality_policy",
             "value_routing_policy",
+            "input_quality_policy",
         ):
             existing = self._conn.execute(
                 "SELECT 1 FROM policy_config WHERE policy_key = ?", (key,)
@@ -1933,6 +1963,9 @@ class SqliteGatewayStore:
         routing_savings_usd: float,
         optimizer_savings_usd: float = 0.0,
         routing_objective: str = "balanced_value",
+        event_id: str = "",
+        function_name: str = "general_chat",
+        user_id: str = "",
         timestamp_utc: Optional[str] = None,
     ) -> Dict[str, Any]:
         rec_id = f"mvt_{uuid.uuid4().hex[:14]}"
@@ -1968,6 +2001,9 @@ class SqliteGatewayStore:
             "routing_savings_usd": float(routing_savings_usd),
             "optimizer_savings_usd": float(optimizer_savings_usd),
             "routing_objective": routing_objective,
+            "event_id": str(event_id or ""),
+            "function_name": str(function_name or "general_chat"),
+            "user_id": str(user_id or ""),
         }
         with self._lock:
             self._conn.execute(
@@ -1977,8 +2013,8 @@ class SqliteGatewayStore:
                     quality_score, groundedness_score, first_pass_ok, repaired, succeeded,
                     latency_ms, prompt_tokens, completion_tokens, effective_cost_usd,
                     baseline_model, baseline_cost_usd, routing_savings_usd, optimizer_savings_usd,
-                    routing_objective
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    routing_objective, event_id, function_name, user_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     row["id"],
@@ -2003,6 +2039,9 @@ class SqliteGatewayStore:
                     row["routing_savings_usd"],
                     row["optimizer_savings_usd"],
                     row["routing_objective"],
+                    row["event_id"],
+                    row["function_name"],
+                    row["user_id"],
                 ),
             )
             self._conn.commit()
@@ -2035,6 +2074,130 @@ class SqliteGatewayStore:
         with self._lock:
             rows = self._conn.execute(
                 f"SELECT * FROM model_value_telemetry{where_sql} ORDER BY timestamp_utc DESC LIMIT ?",  # nosec B608
+                tuple(params),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_telemetry_by_event_id(self, event_id: str) -> Optional[Dict[str, Any]]:
+        if not event_id:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM model_value_telemetry WHERE event_id = ? LIMIT 1",
+                (event_id,),
+            ).fetchone()
+            if row:
+                return dict(row)
+            tlog = self._conn.execute(
+                "SELECT event_id, user_id, ou_id, model, timestamp_utc FROM traffic_logs WHERE event_id = ? LIMIT 1",
+                (event_id,),
+            ).fetchone()
+            return dict(tlog) if tlog else None
+
+    def upsert_user_feedback(
+        self,
+        *,
+        event_id: str,
+        user_id: str,
+        ou_id: str,
+        model: str = "",
+        function_name: str = "general_chat",
+        task_completed: bool,
+        rating: Optional[int] = None,
+        outcome_category: str = "resolved",
+        correction_note: str = "",
+        timestamp_utc: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        ts_dt = (
+            datetime.fromisoformat(timestamp_utc.replace("Z", "+00:00"))
+            if timestamp_utc
+            else datetime.now(timezone.utc)
+        )
+        if ts_dt.tzinfo is None:
+            ts_dt = ts_dt.replace(tzinfo=timezone.utc)
+        ts_iso = ts_dt.astimezone(timezone.utc).isoformat()
+        date_ict = (ts_dt.astimezone(timezone.utc) + timedelta(hours=7)).strftime("%Y-%m-%d")
+        fb_id = f"fb_{uuid.uuid4().hex[:14]}"
+        norm_rating = int(rating) if rating is not None else None
+        norm_func = str(function_name or "general_chat")
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT feedback_id FROM user_feedback WHERE event_id = ?",
+                (event_id,),
+            ).fetchone()
+            if existing:
+                fb_id = str(existing["feedback_id"])
+                self._conn.execute(
+                    """
+                    UPDATE user_feedback
+                    SET timestamp_utc = ?, date_ict = ?, user_id = ?, ou_id = ?, model = ?,
+                        function_name = ?, task_completed = ?, rating = ?, outcome_category = ?,
+                        correction_note = ?
+                    WHERE event_id = ?
+                    """,
+                    (
+                        ts_iso, date_ict, user_id, ou_id, model, norm_func,
+                        1 if task_completed else 0, norm_rating, outcome_category,
+                        correction_note, event_id,
+                    ),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    INSERT INTO user_feedback (
+                        feedback_id, event_id, timestamp_utc, date_ict, user_id, ou_id,
+                        model, function_name, task_completed, rating, outcome_category, correction_note
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        fb_id, event_id, ts_iso, date_ict, user_id, ou_id,
+                        model, norm_func, 1 if task_completed else 0, norm_rating,
+                        outcome_category, correction_note,
+                    ),
+                )
+            self._conn.commit()
+        return {
+            "feedback_id": fb_id,
+            "event_id": event_id,
+            "timestamp_utc": ts_iso,
+            "date_ict": date_ict,
+            "user_id": user_id,
+            "ou_id": ou_id,
+            "model": model,
+            "function_name": norm_func,
+            "task_completed": bool(task_completed),
+            "rating": norm_rating,
+            "outcome_category": outcome_category,
+            "correction_note": correction_note,
+        }
+
+    def query_user_feedback(
+        self,
+        since_utc: Optional[str] = None,
+        ou_id: Optional[str] = None,
+        function_name: Optional[str] = None,
+        model: Optional[str] = None,
+        limit: int = 10000,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if since_utc:
+            clauses.append("timestamp_utc >= ?")
+            params.append(since_utc)
+        if ou_id:
+            clauses.append("ou_id = ?")
+            params.append(ou_id)
+        if function_name:
+            clauses.append("function_name = ?")
+            params.append(function_name)
+        if model:
+            clauses.append("model = ?")
+            params.append(model)
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM user_feedback{where_sql} ORDER BY timestamp_utc DESC LIMIT ?",  # nosec B608
                 tuple(params),
             ).fetchall()
         return [dict(r) for r in rows]

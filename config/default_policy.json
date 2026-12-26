@@ -294,13 +294,25 @@
     "weights": {
       "quality": 0.40,
       "reliability": 0.25,
-      "first_pass": 0.20,
+      "first_pass": 0.10,
+      "task_completion": 0.10,
       "latency": 0.15
     },
+    "feedback_smoothing_k": 5,
     "latency_target_ms": 1000.0,
     "latency_max_ms": 5000.0,
     "tier1_baseline_model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
     "tier2_baseline_model": "gpt-4o",
     "exploration_epsilon": 0.0
+  },
+  "input_quality_policy": {
+    "enabled": true,
+    "strip_html": true,
+    "normalize_thai_typography": true,
+    "repair_pdf_linebreaks": true,
+    "normalize_thai_digits": false,
+    "collapse_repeated_noise": true,
+    "clean_rag_chunks": true,
+    "min_signal_chars": 2
   }
 }

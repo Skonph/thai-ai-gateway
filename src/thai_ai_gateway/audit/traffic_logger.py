@@ -49,12 +49,13 @@ class TrafficAuditLogger:
         retention_days: int = 90,
         legal_hold: bool = False,
         metadata: Optional[Dict[str, Any]] = None,
+        event_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         retention_days = max(90, min(730, int(retention_days)))
         now_utc = datetime.now(timezone.utc)
         now_ict = now_utc.astimezone(ICT_TZ)
         retention_until = (now_utc + timedelta(days=retention_days)).isoformat()
-        event_id = f"evt-{uuid.uuid4().hex[:16]}"
+        event_id = (event_id or f"evt-{uuid.uuid4().hex[:16]}").strip()
 
         core_payload = {
             "event_id": event_id,

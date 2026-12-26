@@ -457,6 +457,17 @@ class ComplianceReportingAndRemediationTests(unittest.TestCase):
                 self.assertEqual(exp.status_code, 200)
                 self.assertIn(rid, exp.text)
 
+            # 4b. Verify upgraded HTML compliance report sections & sign-off
+            html_exp = client.get(f"/v1/admin/compliance/reports/{rid}/export?format=html", headers=admin_hdr)
+            self.assertIn("HMAC-SHA256", html_exp.text)
+            self.assertIn("genesis=", html_exp.text)
+            self.assertIn("head=", html_exp.text)
+            self.assertIn("PII Detections (Redacted)", html_exp.text)
+            self.assertIn("Active Legal Holds", html_exp.text)
+            self.assertIn("Closed-Loop Remediation Executions", html_exp.text)
+            self.assertIn("window.print()", html_exp.text)
+            self.assertIn("Data Protection Officer (DPO)", html_exp.text)
+
             # 5. Prometheus /metrics includes compliance & remediation counters
             metrics = client.get("/metrics", headers=admin_hdr)
             self.assertEqual(metrics.status_code, 200)
@@ -471,6 +482,85 @@ class ComplianceReportingAndRemediationTests(unittest.TestCase):
                 p = Path(str(tmp_db) + suf)
                 if p.exists():
                     p.unlink()
+
+
+class UpgradedHtmlReportTests(unittest.TestCase):
+    def test_html_report_truncation_notice_and_hmac_badge(self):
+        fake_report = {
+            "report_id": "rpt-testtrunc01",
+            "gateway_version": "1.5.0",
+            "created_at_utc": "2026-12-26T10:00:00+00:00",
+            "generated_by": "dpo@corp.th",
+            "framework": "ALL",
+            "posture_status": "ATTENTION_REQUIRED",
+            "scope": {"period_start_utc": "2026-11-26T00:00:00+00:00", "period_end_utc": "2026-12-26T00:00:00+00:00"},
+            "audit_chain_attestation": {
+                "valid": True,
+                "checked_records": 55,
+                "genesis_hash": "aaa111",
+                "head_hash": "bbb222",
+            },
+            "attestation": {
+                "evidence_sha256": "deadbeef" * 8,
+                "hmac_signed": True,
+                "signature_hmac_sha256": "cafebabe" * 8,
+            },
+            "summary": {
+                "total_events": 55,
+                "blocked_events": 5,
+                "pii_events_detected": 3,
+                "legal_hold_events": 2,
+                "total_violations": 52,
+                "open_violations": 10,
+            },
+            "controls": [],
+            "violations_summary": [
+                {
+                    "violation_id": f"vio-{i}",
+                    "severity": "high",
+                    "category": "TEST",
+                    "status": "open",
+                    "user_id": "bob@corp.th",
+                    "statutes": ["PROMPT_INJECTION"],
+                }
+                for i in range(52)
+            ],
+            "remediation_executions_summary": [
+                {
+                    "execution_id": f"rem-{i}",
+                    "violation_id": f"vio-{i}",
+                    "action_type": "apply_legal_hold",
+                    "mode": "enforce",
+                    "status": "executed",
+                    "target_ref": "bob@corp.th",
+                    "created_at": "2026-12-26T09:00:00+00:00",
+                }
+                for i in range(51)
+            ],
+            "evidence_records": [
+                {
+                    "seq": i,
+                    "event_id": f"evt-{i}",
+                    "timestamp_ict": "2026-12-26T17:00:00+07:00",
+                    "user_id": "bob@corp.th",
+                    "action": "ALLOWED",
+                    "statutes": [],
+                    "legal_hold": i < 2,
+                    "record_hash": f"{i:064x}",
+                }
+                for i in range(55)
+            ],
+        }
+        rendered = ComplianceReportGenerator.render_html(fake_report)
+        self.assertIn("HMAC-SHA256 SIGNED", rendered)
+        self.assertIn("cafebabe" * 8, rendered)
+        self.assertIn('genesis=<code class="dark-code">aaa111</code>', rendered)
+        self.assertIn('head=<code class="dark-code">bbb222</code>', rendered)
+        self.assertIn("Showing 50 of 52 records", rendered)
+        self.assertIn("Showing 50 of 51 records", rendered)
+        self.assertIn("Showing 50 of 55 records", rendered)
+        self.assertIn("Data Protection Officer (DPO)", rendered)
+        self.assertIn("window.print()", rendered)
 
 
 if __name__ == "__main__":

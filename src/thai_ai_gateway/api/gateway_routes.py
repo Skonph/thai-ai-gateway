@@ -44,6 +44,28 @@ class ChatCompletionsRequest(BaseModel):
     stream: bool = False
     tools: Optional[List[Dict[str, Any]]] = None
     tool_choice: Optional[Any] = None
+    function_name: Optional[str] = None
+
+
+class IngestPrepareRequest(BaseModel):
+    content: str
+    doc_id: str = ""
+    source: str = ""
+    strategy: str = "hierarchical"
+    chunk_size: int = 550
+    chunk_overlap: int = 90
+    semantic_threshold: float = 0.35
+    redact_pii: bool = True
+    screen_compliance: bool = True
+
+
+class UserFeedbackRequest(BaseModel):
+    event_id: str
+    task_completed: bool
+    rating: Optional[int] = None
+    outcome_category: str = "resolved"
+    correction_note: str = ""
+    function_name: Optional[str] = None
 
 
 class EmbeddingsRequest(BaseModel):
@@ -117,6 +139,7 @@ def create_gateway_router(pipeline: GatewayPipeline) -> APIRouter:
         req: ChatCompletionsRequest,
         request: Request,
         authorization: str = Header(default=""),
+        x_gateway_function: str = Header(default=""),
     ) -> Any:
         client_ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (
             request.client.host if request.client else "unknown"
@@ -140,6 +163,7 @@ def create_gateway_router(pipeline: GatewayPipeline) -> APIRouter:
             response_schema=req.response_schema,
             tools=req.tools,
             tool_choice=req.tool_choice,
+            function_name=(req.function_name or x_gateway_function or None),
             source_ip=client_ip,
             endpoint="/v1/chat/completions",
         )
@@ -312,6 +336,51 @@ def create_gateway_router(pipeline: GatewayPipeline) -> APIRouter:
                 enforce_simulation_gate=True,
                 source_ip=client_ip,
                 endpoint="/v1/mcp/tools/call",
+            )
+        except GatewayPipelineError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+    @router.post("/v1/ingest/prepare")
+    def ingest_prepare(
+        req: IngestPrepareRequest,
+        request: Request,
+        authorization: str = Header(default=""),
+    ) -> Dict[str, Any]:
+        client_ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (
+            request.client.host if request.client else "unknown"
+        )
+        try:
+            return pipeline.prepare_ingestion_chunks(
+                authorization_header=authorization,
+                content=req.content,
+                doc_id=req.doc_id,
+                source=req.source,
+                strategy=req.strategy,
+                chunk_size=req.chunk_size,
+                chunk_overlap=req.chunk_overlap,
+                semantic_threshold=req.semantic_threshold,
+                redact_pii=req.redact_pii,
+                screen_compliance=req.screen_compliance,
+                source_ip=client_ip,
+                endpoint="/v1/ingest/prepare",
+            )
+        except GatewayPipelineError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+    @router.post("/v1/feedback")
+    def submit_feedback(
+        req: UserFeedbackRequest,
+        authorization: str = Header(default=""),
+    ) -> Dict[str, Any]:
+        try:
+            return pipeline.record_user_feedback(
+                authorization_header=authorization,
+                event_id=req.event_id,
+                task_completed=req.task_completed,
+                rating=req.rating,
+                outcome_category=req.outcome_category,
+                correction_note=req.correction_note,
+                function_name=req.function_name,
             )
         except GatewayPipelineError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message)

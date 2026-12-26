@@ -692,6 +692,42 @@ class ObservabilityMonitor:
                     "# HELP thai_ai_gateway_value_multiplier_vs_baseline Value-per-dollar multiplier delivered vs configured frontier baseline",
                     "# TYPE thai_ai_gateway_value_multiplier_vs_baseline gauge",
                     f'thai_ai_gateway_value_multiplier_vs_baseline {vk["value_multiplier_vs_baseline"]}',
+                    "# HELP thai_ai_gateway_overall_task_completion_rate Overall task completion rate (verified feedback + first-pass proxy)",
+                    "# TYPE thai_ai_gateway_overall_task_completion_rate gauge",
+                    f'thai_ai_gateway_overall_task_completion_rate {vk.get("overall_task_completion_rate", 0.0)}',
                 ]
             )
+            by_fn = v_dash.get("by_function") or []
+            if by_fn:
+                lines.extend(
+                    [
+                        "# HELP thai_ai_gateway_function_task_completion_rate Task completion rate per attributed business function",
+                        "# TYPE thai_ai_gateway_function_task_completion_rate gauge",
+                    ]
+                )
+                for fn in by_fn:
+                    lines.append(
+                        f'thai_ai_gateway_function_task_completion_rate{{function="{_prom_escape(fn["function_name"])}"}} {fn["task_completion_rate"]}'
+                    )
+                lines.extend(
+                    [
+                        "# HELP thai_ai_gateway_function_cost_usd_total Total spend in USD per attributed business function over 30d window",
+                        "# TYPE thai_ai_gateway_function_cost_usd_total gauge",
+                    ]
+                )
+                for fn in by_fn:
+                    lines.append(
+                        f'thai_ai_gateway_function_cost_usd_total{{function="{_prom_escape(fn["function_name"])}"}} {fn["actual_spend_usd"]}'
+                    )
+                lines.extend(
+                    [
+                        "# HELP thai_ai_gateway_function_cost_per_completed_task_usd Spend in USD per completed task per attributed business function",
+                        "# TYPE thai_ai_gateway_function_cost_per_completed_task_usd gauge",
+                    ]
+                )
+                for fn in by_fn:
+                    if fn.get("cost_per_completed_task_usd") is not None:
+                        lines.append(
+                            f'thai_ai_gateway_function_cost_per_completed_task_usd{{function="{_prom_escape(fn["function_name"])}"}} {fn["cost_per_completed_task_usd"]}'
+                        )
         return "\n".join(lines) + "\n"

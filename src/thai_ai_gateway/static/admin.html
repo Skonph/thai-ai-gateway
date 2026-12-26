@@ -276,11 +276,12 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
           <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-200"><div class="text-emerald-800">Total Business Value Saved</div><div id="valKpiSavedUsd" class="text-lg font-bold text-emerald-900 mt-0.5">$0.0000</div><div id="valKpiSavedThb" class="text-[11px] text-emerald-700">฿0.00 saved</div></div>
           <div class="p-3 rounded-lg bg-sky-50 border border-sky-200"><div class="text-sky-800">Savings % vs Frontier Baseline</div><div id="valKpiSavingsPct" class="text-lg font-bold text-sky-900 mt-0.5">0.0%</div><div id="valKpiBaselineUsd" class="text-[11px] text-sky-700">Baseline eq: $0.0000</div></div>
           <div class="p-3 rounded-lg bg-indigo-50 border border-indigo-200"><div class="text-indigo-800">Value Multiplier (per $1)</div><div id="valKpiMultiplier" class="text-lg font-bold text-indigo-900 mt-0.5">1.00x</div><div id="valKpiObjective" class="text-[11px] text-indigo-700">obj: balanced_value</div></div>
           <div class="p-3 rounded-lg bg-slate-50 border border-slate-200"><div class="text-slate-600">Measured Requests / First-Pass</div><div id="valKpiRequests" class="text-lg font-bold text-slate-900 mt-0.5">0</div><div id="valKpiFirstPass" class="text-[11px] text-slate-500">0% first-pass • 0% avg quality</div></div>
+          <div class="p-3 rounded-lg bg-violet-50 border border-violet-200"><div class="text-violet-800">Task Completion &amp; Cost/Task</div><div id="valKpiTaskComp" class="text-lg font-bold text-violet-900 mt-0.5">0%</div><div id="valKpiCostPerTask" class="text-[11px] text-violet-700">- / task • 0 feedback</div></div>
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -297,6 +298,11 @@
         <div class="space-y-1.5">
           <h3 class="font-bold text-slate-800">Model Price-to-Performance Leaderboard</h3>
           <div id="modelValueTable" class="overflow-x-auto"></div>
+        </div>
+
+        <div class="space-y-1.5">
+          <h3 class="font-bold text-slate-800">Business Metrics by Function (Task Completion &amp; Cost-per-Function)</h3>
+          <div id="functionValueTable" class="overflow-x-auto"></div>
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -729,6 +735,11 @@
       setTxt("valKpiObjective", `obj: ${vPol.optimization_objective || "balanced_value"} (α=${vPol.cost_exponent_alpha ?? 0.65})`);
       setTxt("valKpiRequests", String(vk.requests_measured || 0));
       setTxt("valKpiFirstPass", `${Math.round(Number(vk.first_pass_rate || 0) * 100)}% first-pass • ${Math.round(Number(vk.avg_quality_score || 0) * 100)}% avg quality`);
+      setTxt("valKpiTaskComp", `${Math.round(Number(vk.overall_task_completion_rate || 0) * 100)}%`);
+      const cptText = vk.avg_cost_per_completed_task_usd != null
+        ? `$${Number(vk.avg_cost_per_completed_task_usd).toFixed(5)} / ฿${Number(vk.avg_cost_per_completed_task_thb || 0).toFixed(3)}`
+        : "-";
+      setTxt("valKpiCostPerTask", `${cptText} / task • ${vk.feedback_count || 0} feedback`);
 
       const vpEl = document.getElementById("valuePolicyJson");
       if (vpEl && document.activeElement !== vpEl) vpEl.value = JSON.stringify(vPol, null, 2);
@@ -799,6 +810,22 @@
             <td>$${Number(m.avg_cost_per_1k_usd).toFixed(5)}</td><td class="font-bold text-indigo-700">${m.value_per_dollar}</td>
             <td><span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${m.pareto_status === 'PARETO_OPTIMAL' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${esc(m.pareto_status)}</span></td>
           </tr>`).join("")}</tbody></table>`;
+      }
+
+      const ft = document.getElementById("functionValueTable");
+      if (ft) {
+        const fns = va.by_function || [];
+        ft.innerHTML = fns.length ? `<table class="w-full text-left border-collapse text-[11px]">
+          <thead><tr class="border-b text-slate-500"><th class="py-1">Function</th><th>Reqs</th><th>Spend ($ / ฿)</th><th>Cost / Call ($)</th><th>Task Comp %</th><th>Verified (n)</th><th>Cost / Done ($ / ฿)</th><th>CSAT (4+)</th></tr></thead>
+          <tbody>${fns.map(f => `<tr class="border-b last:border-0">
+            <td class="py-1.5 font-mono font-semibold">${esc(f.function_name)}</td><td>${f.requests}</td>
+            <td>$${Number(f.actual_spend_usd).toFixed(5)} / ฿${Number(f.actual_spend_thb).toFixed(3)}</td>
+            <td>$${Number(f.cost_per_function_usd).toFixed(5)}</td>
+            <td class="font-semibold text-violet-800">${Math.round(Number(f.task_completion_rate || 0) * 100)}%</td>
+            <td>${f.verified_task_completion_rate != null ? Math.round(f.verified_task_completion_rate * 100) + '%' : '-'} (${f.feedback_count || 0})</td>
+            <td>${f.cost_per_completed_task_usd != null ? '$' + Number(f.cost_per_completed_task_usd).toFixed(5) + ' / ฿' + Number(f.cost_per_completed_task_thb || 0).toFixed(3) : '-'}</td>
+            <td>${f.user_satisfaction_rate != null ? Math.round(f.user_satisfaction_rate * 100) + '%' : '-'}</td>
+          </tr>`).join("")}</tbody></table>` : `<div class="text-slate-400">No function-level telemetry recorded yet.</div>`;
       }
 
       const ost = document.getElementById("ouShowbackTable");
