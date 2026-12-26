@@ -150,6 +150,7 @@ docker compose up --build
 ---
 
 ## Documentation & Verification Pack
+- **Release Notes & Version Upgrade Tracker:** [`CHANGELOG.md`](CHANGELOG.md) — Reverse-chronological tracker across every software & policy-pack release (`v1.0.0` → `v1.5.0`), auto-attached to GitHub Releases.
 - **Global AI Governance Traceability Matrix:** [`docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md`](docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md) (OWASP LLM 2025, NIST AI RMF, ISO/IEC 42001, EU AI Act, and Thailand PDPA/CCA mapping + MCP architecture diagram)
 - **Interactive Admin Operational & Compliance Guide:** [`docs/Thai-AI-Gateway-Admin-Guide.html`](docs/Thai-AI-Gateway-Admin-Guide.html) (`v1.4.1`, `sec0`–`sec14`: copy-paste CLI runbooks, Frontier Threat Packs & Policy-as-Code evolution, Resilience/Ensembling & `/metrics` Observability, MCP HITL, 100-case Eval Gate & Compliance Attestation packaging SOP)
 - **UAT & Compliance Attestation Workbook (.xlsx):** [`docs/Thai-AI-Gateway-Test-Procedure.xlsx`](docs/Thai-AI-Gateway-Test-Procedure.xlsx) (`v1.4.1`, 5 tabs, **48-case** clean `Not Run` template generated via `scripts/export_uat_attestation.py` covering core PDPA/CCA/FinOps/Optimizer, MCP HITL, 100-case Eval Gate, unified inbound preflight parity `F-01`, `SAR-2026-1222-002` / **80 tests**, 8 frameworks)

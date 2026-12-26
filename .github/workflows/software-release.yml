@@ -344,6 +344,32 @@ jobs:
           - \`SHA256SUMS\` — SHA-256 checksums for all release files
           EOF
 
+          python3 - "${TAG}" "${REL_VER}" "dist/thai-ai-gateway-v${REL_VER}.tar.gz" <<'PYEOF'
+          import re, sys, tarfile
+          tag, rel_ver, tgz = sys.argv[1], sys.argv[2], sys.argv[3]
+          changelog_txt = ""
+          try:
+              with tarfile.open(tgz, "r:gz") as tf:
+                  member = next((m for m in tf.getmembers() if m.name == "CHANGELOG.md" or m.name.endswith("/CHANGELOG.md")), None)
+                  if member:
+                      f = tf.extractfile(member)
+                      if f:
+                          changelog_txt = f.read().decode("utf-8")
+          except Exception:
+              changelog_txt = ""
+          if changelog_txt:
+              candidates = [tag, f"v{rel_ver}", rel_ver]
+              for key in candidates:
+                  pat = re.compile(rf"^## \[{re.escape(key)}\][^\n]*\n(.*?)(?=^---\s*$|^## \[|\Z)", re.MULTILINE | re.DOTALL)
+                  m = pat.search(changelog_txt)
+                  if m and m.group(1).strip():
+                      with open("release_notes.md", "a", encoding="utf-8") as out:
+                          out.write("\n---\n\n### What's Changed in `" + key + "`\n\n")
+                          out.write(m.group(1).strip() + "\n")
+                          out.write("\n**Full Version Tracker:** `CHANGELOG.md`\n")
+                      break
+          PYEOF
+
           if gh release view "${TAG}" --repo "${REPO_FULL}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/* --repo "${REPO_FULL}" --clobber
           else

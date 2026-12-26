@@ -1,0 +1,133 @@
+# Release Notes & Version Upgrade Tracker — `thai-ai-gateway`
+
+This file tracks every software and policy-pack release of **`thai-ai-gateway`** in reverse chronological order, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
+
+> **Dual-Track Release Model:** Software releases use `vX.Y.Z` (and `vX.Y.Z-canary.N`); hot-reload Frontier Threat Rule Pack bundles use `policy-vX.Y.Z` (and `policy-vX.Y.Z-canary.N`).
+
+---
+
+## Version Upgrade Tracker
+
+| Version | Date | Tag / Commit | Headline Upgrades | Verification Gate | Release |
+|---|---|---|---|---|---|
+| **`v1.5.0`** | 2026-12-26 | `v1.5.0` (`54d93bc`) | Auditor-ready HMAC-signed HTML compliance report; bilingual Input Quality & 4-strategy Chunking Engine (`POST /v1/ingest/prepare`); User Feedback (`POST /v1/feedback`), `task_completion_rate` & `cost-per-function` metrics | `92` unit tests · `100/100` evals · PG16/Redis7 · Trivy + Cosign | [Release v1.5.0](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.0) |
+| **`v1.4.1`** | 2026-12-22 | `v1.4.1` (`c7a7e6f`) | Unified inbound preflight screening parity across sync, async & streaming (`F-01` / `SAR-2026-1222-002`); 48-case 5-tab UAT workbook + zero-dep attestation exporter | `80` unit/pen tests · `100/100` evals · `SAR` closed | [Release v1.4.1](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.4.1) |
+| **`v1.4.0`** | 2026-12-21 | `v1.4.0` (`712b301`) | Pre-scan Unicode/homoglyph/encoding canonicalizer; pooled async `httpx` transport; SSE `SafetyLookaheadStreamer`; OpenAI `tools`/`embeddings` & Anthropic `/v1/messages` parity; pluggable PostgreSQL 16 + Redis 7 state; OWASP API Top 10 pen-tests & `pip-audit` SCA | `100%` evasion block (`12/12`) · `30.5×` async RPS · PG16/Redis7 | [Release v1.4.0](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.4.0) |
+| **`v1.3.0`** | 2026-12-21 | `v1.3.0` (`53577e6`) | AWS AIP-C01 Domain 4 price-to-performance ratio engine, Empirical-Bayes smoothing, per-tier Pareto frontier classification, value-driven `model="auto"` routing (4 objectives) & Business Value Dashboard | Unit + Eval CI Gate · Grafana panels 9–10 | [Release v1.3.0](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.3.0) |
+| **`v1.2.0`** | 2026-12-17 | `v1.2.0` (`d6ae2e8`) | Executive Compliance SVG Dashboard, signed multi-framework compliance evidence reports (`JSON`/`MD`/`CSV`/`HTML`), closed-loop violation remediation (auto 730d Legal Hold, RAG quarantine, LINE/Slack/Jira/ServiceNow/EventBridge), Versioned Prompt Template Registry & global `enforce` Pre-Client Quality Gate | Unit + Eval CI Gate · 7 frameworks | [Release v1.2.0](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.2.0) |
+| **`v1.1.0`** | 2026-12-08 | `v1.1.0` (`bddffc4`) | Multi-model ensembling (`consensus`/`synthesize`/`best_of`), residency-safe fallback chains, circuit breakers, extractive RAG degradation, Prometheus `/metrics`, closed-loop alarms & automated DevSecOps software release pipeline (CycloneDX SBOM, Cosign, SLSA) | Canary `v1.1.0-canary.3` → Stable · GHCR | [Release v1.1.0](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.1.0) |
+| **`policy-v1.0.0`** | 2026-12-07 | `policy-v1.0.0` (`5f99933`) | Version-controlled Frontier Threat Rule Packs (CBRN/Biosecurity & PQC/HNDL) with SemVer, SHA-256 manifest verification, ReDoS check & Canary `shadow → enforce` Policy-as-Code release workflow | Canary `policy-v1.0.0-canary.2` → Stable | [Policy v1.0.0](https://github.com/Skonph/thai-ai-gateway/releases/tag/policy-v1.0.0) |
+| **`v1.0.0`** | 2026-12-06 | `6928966`–`a24018b` | Initial commercial core: customizable Thai PDPA PII engine, CCA B.E. 2560 & Criminal Code Sec. 112 guardrails, SHA-256 hash-chained audit logs, Virtual Key & OU/User FinOps broker, 5-stage token optimizer, MCP Tool Guard with single-use HITL, global governance mapping & offline eval harness | Zero-dep unit tests + offline eval gate | — |
+
+---
+
+## Detailed Release Notes
+
+## [v1.5.0] - 2026-12-26
+
+### Added
+- **Auditor-Ready HTML Compliance Report Upgrade** (`src/thai_ai_gateway/compliance/reporting.py`):
+  - Cryptographic attestation bar displaying `HMAC-SHA256 SIGNED` / `UNSIGNED (SHA-256 ONLY)` badge, full `signature_hmac_sha256`, and CCA Sec. 26 `genesis_hash`, `head_hash`, and `checked_records`.
+  - Expanded KPI strip from 4 to 6 cards (`+PII Detections (Redacted)` and `+Active Legal Holds`).
+  - Added **Section 3: Closed-Loop Remediation Executions** table (renumbered Audit Evidence Ledger to Section 4).
+  - Added 50-row truncation notices on Violations, Remediation Executions, and Audit Evidence tables.
+  - Added `.no-print` **Print / Save as PDF** button and **Auditor & DPO Attestation Sign-Off** footer block.
+- **Bilingual Input Quality & Multi-Strategy Chunking Engine** (`quality/input_quality.py`, `quality/chunker.py`):
+  - Zero-dependency Thai + English cleaner stripping HTML/script/style blocks, normalizing Thai typography (`เเ → แ`, stray zero-width chars, duplicate tone marks/vowels while preserving Sara Am `U+0E33`), repairing PDF broken/hyphenated line wraps, optionally normalizing Thai digits (`๐-๙ → 0-9`, off by default), and collapsing repeated punctuation/whitespace noise *(preserving `*` so PII masks like `so*******@corp.th` remain intact)*.
+  - 4 chunking strategies: `fixed`, `recursive_sentence`, `hierarchical` (parent-child sections using Markdown `#`, Thai `ข้อ/มาตรา/หมวด`, and English `Section/Chapter`), and `semantic` (cosine-drop boundaries reusing `_embed_384` / `_cosine`).
+  - New **`POST /v1/ingest/prepare`** endpoint with optional pre-indexing PII redaction, injection/compliance chunk quarantine, and CCA Sec. 26 `INGEST_PREPARED` audit logging.
+  - New **`GET`/`PUT /v1/admin/policy/input-quality`** policy endpoints and seeded `input_quality_policy`.
+- **User Feedback, `task_completion_rate` & `cost-per-function` Business Metrics**:
+  - Added `event_id`, `function_name`, and `user_id` columns (with SQLite forward-migration) on `model_value_telemetry`, plus new `user_feedback` table and `get_telemetry_by_event_id`, `upsert_user_feedback`, and `query_user_feedback` across SQLite, Protocol, and PostgreSQL stores.
+  - Optional `event_id` parameter in `TrafficAuditLogger.log_event` linking telemetry and audit records identically.
+  - `function_name` body field and `X-Gateway-Function` header attribution on `/v1/chat/completions` (fallback: `prompt_template_id` → first tool name → `general_chat`).
+  - Authenticated **`POST /v1/feedback`** endpoint with 404 check, OU/user ownership enforcement, idempotent upsert, and PII masking on `correction_note`.
+  - Empirical-Bayes smoothing (`feedback_smoothing_k: 5`) blending verified user `task_completion_rate` into `ModelValueEngine` `composite_performance` (`quality: 0.40, reliability: 0.25, first_pass: 0.10, task_completion: 0.10, latency: 0.15`).
+  - New `by_function` analytics (`cost_per_function_usd/thb`, `task_completion_rate`, `verified_task_completion_rate`, `cost_per_completed_task_usd/thb`, `user_satisfaction_rate`), Prometheus gauges (`thai_ai_gateway_overall_task_completion_rate`, `thai_ai_gateway_function_*`), and a **Business Metrics by Function** table + 5th KPI card in the Admin Value Dashboard.
+
+### Security
+- `InputQualityEngine` runs strictly **after** `_preflight_screen_inbound()` and PII protection so obfuscated attacks are never hidden from security guards.
+
+### Verification
+- `92` unit & integration tests passing (`OK`, 9 env-gated skips locally); `100/100` eval gate (`security_block=100.0%`, `fp_rate=0.0%`, `acl_isolation=100.0%`).
+- GitHub Actions CI ([`51933220186`](https://github.com/Skonph/thai-ai-gateway/actions/runs/51933220186)) & Release Pipeline ([`51933220391`](https://github.com/Skonph/thai-ai-gateway/actions/runs/51933220391)) green across all jobs including PostgreSQL 16 + Redis 7, Bandit, Gitleaks, `pip-audit`, Trivy, Cosign & SLSA provenance.
+
+---
+
+## [v1.4.1] - 2026-12-22
+
+### Security
+- Unified inbound preflight screening (`_preflight_screen_inbound()`) across sync, async (`aprocess_chat`), and SSE streaming paths, closing finding **`F-01` / `SAR-2026-1222-002`**.
+
+### Changed
+- Upgraded UAT attestation workbook to **48 clean `Not Run` cases across 5 tabs** (`docs/Thai-AI-Gateway-Test-Procedure.xlsx`) with zero-dep `scripts/export_uat_attestation.py`.
+- Updated Interactive Admin Guide (`docs/Thai-AI-Gateway-Admin-Guide.html`, `sec0`–`sec14`), governance matrix, and `README.md`.
+
+### Verification
+- `80` unit & pen-tests; `100/100` eval gate.
+
+---
+
+## [v1.4.0] - 2026-12-21
+
+### Added
+- **Pre-Scan Unicode & Obfuscation Canonicalizer** (`security/canonicalizer.py`): NFKC (preserving Thai Sara Am `U+0E33`), ZWSP/BiDi stripping, Cyrillic/Greek homoglyph folding, and bounded-depth URL/Hex/Base64 decoding (`3/12 → 12/12` evasion vectors blocked).
+- **Pooled Async Transport** (`routing/http_transport.py`) & `aprocess_chat` with SSRF scheme guards and stdlib fallback.
+- **Drop-In OpenAI & Anthropic Proxy Parity:** SSE `SafetyLookaheadStreamer` (mid-stream abort + split-PII partial masking), OpenAI `tools`/`tool_choice` MCP routing, `POST /v1/embeddings`, and Anthropic `POST /v1/messages`.
+- **Pluggable Distributed State** (`storage/protocol.py`, `postgres_store.py`, `redis_state.py`) with optional `[prod]` extra (`psycopg` + `redis`).
+- **Trust Baseline & DevSecOps Hardening:** `SECURITY.md`, `ROADMAP.md`, `CONTRIBUTING.md`, `SERVICES.md`, A/B benchmark harness, OWASP API Top 10 pen-tests, `gitleaks`, `bandit`, and `pip-audit` SCA CI gates.
+
+### Security
+- Blocked indirect RAG prompt injection; replaced dynamic SQL string fragments with static parameterized SQL literals (Bandit B608); validated `urlopen` schemes; upgraded `setuptools>=84.1.0` before `pip-audit`.
+
+---
+
+## [v1.3.0] - 2026-12-21
+
+### Added
+- **AWS AIP-C01 Domain 4 Price-to-Performance Value Engine** (`finops/value_engine.py`): composite performance scoring, Empirical-Bayes smoothing (`prior_smoothing_k: 5`), and per-tier Pareto frontier classification (`PARETO_OPTIMAL` vs `DOMINATED`).
+- **Value-Driven `model="auto"` Routing:** 4 selectable objectives (`balanced_value`, `max_value_per_dollar`, `min_cost`, `max_quality`) preserving Thailand PDPA Tier-1 residency pinning and quality floors.
+- **Business Value Dashboard & Admin APIs:** Pareto scatter SVG, daily spend vs baseline chart, model leaderboard, OU showback, What-If simulator, Prometheus gauges, Grafana panels 9–10, and `/v1/admin/finops/value-analytics`, `/v1/admin/policy/value-routing`, `/v1/admin/finops/value-simulate`.
+
+---
+
+## [v1.2.0] - 2026-12-17
+
+### Added
+- **Executive Compliance Dashboard** (`GET /v1/admin/compliance/dashboard`, inline SVG + Grafana bundle) across 6 frameworks (`THAI_PDPA`, `THAI_CCA_2560`, `OWASP_LLM_2025`, `ISO_42001`, `NIST_AI_RMF`, `EU_AI_ACT`).
+- **Signed Compliance Evidence Reports** (`compliance/reporting.py`): canonical `evidence_sha256`, optional `HMAC-SHA256` signing, and JSON/Markdown/CSV/HTML exports (`POST /v1/admin/compliance/reports`, `verify`, `export`).
+- **Closed-Loop Violation Remediation** (`compliance/remediation.py`): SLA-tracked incident cases, auto 730-day Legal Hold, Sec. 15 RAG quarantine, strike-based key suspension/RPM throttling, and HMAC-signed connectors for LINE Messaging API (Flex), Slack, Jira, ServiceNow, AWS EventBridge & Webhooks.
+- **Versioned Prompt Template Registry & Global `enforce` Pre-Client Quality Gate** (`quality/prompt_templates.py`, `quality/quality_gate.py`, `quality/grounding.py`): `[1]..[K]` SHA-256 source citations, numeric fidelity, 1x Auto-Repair, and `extractive_cited` fallback.
+
+---
+
+## [v1.1.0] - 2026-12-08
+
+### Added
+- **Multi-Model Ensembling & Graceful Degradation** (`routing/ensembler.py`, `routing/resilience.py`): `ensemble_consensus`, `ensemble_synthesize`, `ensemble_best_of` with budget guard, residency-safe fallback chains, per-model circuit breakers, and `$0.00` extractive RAG fallback.
+- **Observability & Closed-Loop Alarms** (`observability/monitor.py`): Prometheus `GET /metrics`, error/latency/cost-velocity alarms, and automated remediation.
+- **Automated Software DevSecOps Release Pipeline** (`.github/workflows/software-release.yml`, `scripts/verify_release_version.py`): SemVer parity, CycloneDX 1.5 SBOM, Docker smoke gate, Trivy scan, GHCR keyless Cosign signing, SLSA provenance, and Canary → Stable GitHub Releases.
+
+### Fixed
+- Handled fresh-VM monotonic uptime `< 30s` on initial alarm audit (`83661a2`).
+- Added OCI source label for GHCR linkage and non-blocking registry fallback (`bddffc4`).
+
+---
+
+## [policy-v1.0.0] - 2026-12-07
+
+### Added
+- **Frontier Threat Rule Packs** (`config/rule_packs/`): `cbrn_bio_v1.json`, `crypto_pqc_hndl_v1.json`, and SHA-256-verified `manifest.json` with `enforce`/`shadow`/`disabled` rollout modes and live hot-reload (`/v1/admin/threat-packs`).
+- **Policy-as-Code CI/CD** (`.github/workflows/policy-pack-release.yml`, `scripts/validate_rule_packs.py`, `scripts/canary_rollout_check.py`): SemVer, SHA-256, ReDoS check, and Canary `shadow → enforce` GitHub Release automation.
+
+---
+
+## [v1.0.0] - 2026-12-06
+
+### Added
+- Customizable Thai PDPA PII/DLP engine (`block` / `mask_full` / `mask_partial` / `audit_only` + custom regex).
+- Bilingual Thailand Computer Crime Act B.E. 2560 (Sec. 5–16, Sec. 15 takedowns, Sec. 26 SHA-256 hash-chained 90d–730d logs) & Criminal Code Sec. 112 guardrails + Base64-decoding Prompt Injection Guard.
+- Virtual Key Broker (`tgw_live_...`), per-User/per-OU RPM/Token/USD quotas, USD + THB chargeback ledger & CSV export, and verified Cloudflare Workers AI pricing/routing.
+- 5-Stage Quality-Preserving Token Optimizer with ACL-isolated 384-dim semantic cache.
+- Deny-by-default **MCP Tool Guard** with single-use SHA-256-bound HITL approvals.
+- Global AI Governance mapping (`OWASP LLM 2025`, `NIST AI RMF`, `ISO/IEC 42001`, `EU AI Act`), offline red-team eval harness, Admin Operational Guide HTML, and UAT workbook.
