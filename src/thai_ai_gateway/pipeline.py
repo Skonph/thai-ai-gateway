@@ -1345,9 +1345,15 @@ class GatewayPipeline:
             return
 
         user_only_pii = scan_and_protect_pii(all_input_text, pii_pol, custom_rules=custom_pii)
+        iq_pol = self.store.get_policy("input_quality_policy")
+        cleaned_stream_msgs, _, stream_iq_report = self.input_quality.process_messages_and_chunks(
+            messages=[{"role": "user", "content": user_only_pii.transformed_text}],
+            rag_chunks=None,
+            policy=iq_pol,
+        )
         # Invoke upstream model (in simulated/non-streaming adapters we chunk the output through the lookahead buffer)
         prov_res = route_and_invoke(
-            messages=[{"role": "user", "content": user_only_pii.transformed_text}],
+            messages=cleaned_stream_msgs,
             system_prompt=system_prompt,
             requested_model=requested_model,
             requires_thailand_residency=pre_pii.requires_thailand_residency,
@@ -1444,6 +1450,7 @@ class GatewayPipeline:
                 "object": "chat.completion.chunk",
                 "model": prov_res.model,
                 "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "governance": {"input_quality": stream_iq_report},
             }
         finally:
             lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -1473,7 +1480,12 @@ class GatewayPipeline:
                 cost_usd=cost_info["cost_usd"],
                 latency_ms=lat_ms,
                 retention_days=retention_days,
-                metadata={"stream": True, "halted_mid_stream": halted, "block_reason": block_reason},
+                metadata={
+                    "stream": True,
+                    "halted_mid_stream": halted,
+                    "block_reason": block_reason,
+                    "input_quality": stream_iq_report,
+                },
             )
             self.value_engine.record_outcome(
                 ou_id=ctx.ou["ou_id"],
@@ -1820,6 +1832,36 @@ class GatewayPipeline:
         if not ctx:
             raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
 
+        # TGW-F-01: Restrict screening bypass flags strictly to admin / compliance roles
+        caller_role = str(ctx.user.get("role", "member")).lower()
+        pii_redaction_bypassed = not bool(redact_pii)
+        compliance_screen_bypassed = not bool(screen_compliance)
+        if (pii_redaction_bypassed or compliance_screen_bypassed) and caller_role not in ("admin", "compliance"):
+            raise GatewayPipelineError(
+                403,
+                "Forbidden: disabling redact_pii or screen_compliance requires admin or compliance role",
+            )
+
+        # TGW-F-02: Enforce payload/chunker bounds & pre-flight RPM/TPM quota
+        raw_content = str(content or "")
+        if len(raw_content) > 200_000:
+            raise GatewayPipelineError(413, "Payload Too Large: content exceeds 200,000 character limit")
+        if not (50 <= int(chunk_size) <= 8000):
+            raise GatewayPipelineError(400, "chunk_size must be between 50 and 8000")
+        if not (0 <= int(chunk_overlap) <= 2000):
+            raise GatewayPipelineError(400, "chunk_overlap must be between 0 and 2000")
+        if not (0.0 <= float(semantic_threshold) <= 0.95):
+            raise GatewayPipelineError(400, "semantic_threshold must be between 0.0 and 0.95")
+
+        est_tokens = estimate_tokens(raw_content)
+        quota_res = self.broker.check_preflight_quota(
+            ctx,
+            requested_model="auto",
+            estimated_prompt_tokens=est_tokens,
+        )
+        if not quota_res.allowed:
+            raise GatewayPipelineError(quota_res.status_code, quota_res.reason)
+
         norm_strategy = str(strategy or "hierarchical").strip().lower()
         if norm_strategy not in VALID_CHUNKING_STRATEGIES:
             raise GatewayPipelineError(
@@ -1830,12 +1872,15 @@ class GatewayPipeline:
         iq_policy = self.store.get_policy("input_quality_policy")
         pii_policy = self.store.get_policy("pii_policy")
         compliance_policy = self.store.get_policy("compliance_policy")
+        threat_packs_policy = self.store.get_policy("threat_packs_policy")
         custom_pii = self.store.list_custom_pii_rules(enabled_only=True) if redact_pii else []
         custom_bl = self.store.list_custom_blacklist_rules(enabled_only=True) if screen_compliance else []
+        active_takedowns = self.store.list_takedown_notices(active_only=True) if screen_compliance else []
+        takedown_enabled = bool(compliance_policy.get("cca_2560_notice_takedown_s15", True))
         retention_days = int(compliance_policy.get("traffic_log_retention_days", 90))
 
         chunked = chunk_document(
-            content,
+            raw_content,
             strategy=norm_strategy,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
@@ -1856,6 +1901,17 @@ class GatewayPipeline:
             ch_text = str(ch["content"])
             blocked_reasons: List[str] = []
             if screen_compliance:
+                # CCA B.E. 2560 Sec. 15 Notice & Takedown check
+                td_blocked, safe_list, td_ids = apply_takedown_filter(
+                    user_text=ch_text,
+                    rag_chunks=[{"doc_id": chunked["doc_id"], "source": chunked["source"], "content": ch_text}],
+                    takedown_notices=active_takedowns,
+                    enabled=takedown_enabled,
+                )
+                if td_blocked or not safe_list:
+                    blocked_reasons.append(f"CCA_2560_SEC_15_TAKEDOWN:{','.join(td_ids) if td_ids else 'matched'}")
+                    if "CCA_2560_SEC_15_TAKEDOWN" not in statutes_seen:
+                        statutes_seen.append("CCA_2560_SEC_15_TAKEDOWN")
                 inj = check_injection_and_blacklist(ch_text, compliance_policy, custom_blacklist=custom_bl)
                 if inj.blocked:
                     rule_desc = ", ".join(
@@ -1869,6 +1925,14 @@ class GatewayPipeline:
                     law_desc = ", ".join(law.details) if law.details else "THAI_COMPLIANCE_BLOCK"
                     blocked_reasons.append(law_desc)
                     for st in law.statutes_triggered:
+                        if st not in statutes_seen:
+                            statutes_seen.append(st)
+                # Frontier Threat Rule Packs parity (CBRN/Biosecurity, PQC/HNDL)
+                tp_res = self.threat_packs.screen(ch_text, threat_packs_policy)
+                if tp_res.blocked:
+                    tp_desc = ", ".join(tp_res.block_reasons) if tp_res.block_reasons else "FRONTIER_THREAT_PACK_BLOCK"
+                    blocked_reasons.append(tp_desc)
+                    for st in tp_res.statutes_triggered:
                         if st not in statutes_seen:
                             statutes_seen.append(st)
 
@@ -1930,6 +1994,8 @@ class GatewayPipeline:
                 "chunks_kept": len(kept_chunks),
                 "chunks_quarantined": len(quarantined_chunks),
                 "pii_redacted_count": pii_redacted_count,
+                "pii_redaction_bypassed": pii_redaction_bypassed,
+                "compliance_screen_bypassed": compliance_screen_bypassed,
             },
         )
         return {
@@ -1964,6 +2030,15 @@ class GatewayPipeline:
             raise GatewayPipelineError(403, str(exc))
         if not ctx:
             raise GatewayPipelineError(401, "Invalid or revoked virtual API key")
+
+        # TGW-F-02: Enforce pre-flight RPM quota on feedback endpoint
+        quota_res = self.broker.check_preflight_quota(
+            ctx,
+            requested_model="auto",
+            estimated_prompt_tokens=1,
+        )
+        if not quota_res.allowed:
+            raise GatewayPipelineError(quota_res.status_code, quota_res.reason)
 
         clean_event_id = str(event_id or "").strip()
         if not clean_event_id:

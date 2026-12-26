@@ -25,6 +25,8 @@ VALID_CHUNKING_STRATEGIES: Tuple[str, ...] = (
     "hierarchical",
     "semantic",
 )
+MAX_DOCUMENT_CHARS = 200_000
+MAX_SEMANTIC_UNITS = 1000
 
 _HEADING_RE = re.compile(
     r"^(?:(#{1,6})\s+(.+)|((?:มาตรา|ข้อ|หมวด)\s*\d+(?:\.\d+)*[^\n]*)|((?:Section|Chapter|Article)\s+\d+(?:\.\d+)*[^\n]*))$",
@@ -256,6 +258,9 @@ def _split_semantic(
         return []
     if len(units) == 1:
         return _split_fixed(units[0], chunk_size=chunk_size, chunk_overlap=60)
+    if len(units) > MAX_SEMANTIC_UNITS:
+        # Cap O(N) embedding & cosine comparisons on extremely fragmented documents
+        return _pack_units(units, chunk_size=max(80, int(chunk_size)), chunk_overlap=60, joiner="\n")
 
     size = max(80, int(chunk_size))
     thresh = max(0.0, min(0.95, float(semantic_threshold)))
@@ -311,8 +316,17 @@ def chunk_document(
         raise ValueError(
             f"Unsupported chunking strategy '{strategy}'. Must be one of {VALID_CHUNKING_STRATEGIES}"
         )
+    raw_text = str(text or "")
+    if len(raw_text) > MAX_DOCUMENT_CHARS:
+        raise ValueError(f"Document exceeds maximum allowed length of {MAX_DOCUMENT_CHARS} characters")
+    if not (50 <= int(chunk_size) <= 8000):
+        raise ValueError("chunk_size must be between 50 and 8000")
+    if not (0 <= int(chunk_overlap) <= 2000):
+        raise ValueError("chunk_overlap must be between 0 and 2000")
+    if not (0.0 <= float(semantic_threshold) <= 0.95):
+        raise ValueError("semantic_threshold must be between 0.0 and 0.95")
 
-    eff_doc_id = (doc_id or f"doc-{_sha256_short(str(text or ''))[:8]}").strip()
+    eff_doc_id = (doc_id or f"doc-{_sha256_short(raw_text)[:8]}").strip()
     if clean_first:
         q_res = clean_text(str(text or ""), input_quality_policy)
         body = q_res["cleaned_text"]

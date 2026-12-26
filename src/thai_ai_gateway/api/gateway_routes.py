@@ -48,24 +48,24 @@ class ChatCompletionsRequest(BaseModel):
 
 
 class IngestPrepareRequest(BaseModel):
-    content: str
-    doc_id: str = ""
-    source: str = ""
+    content: str = Field(..., min_length=1, max_length=200_000)
+    doc_id: str = Field(default="", max_length=128)
+    source: str = Field(default="", max_length=512)
     strategy: str = "hierarchical"
-    chunk_size: int = 550
-    chunk_overlap: int = 90
-    semantic_threshold: float = 0.35
+    chunk_size: int = Field(default=550, ge=50, le=8000)
+    chunk_overlap: int = Field(default=90, ge=0, le=2000)
+    semantic_threshold: float = Field(default=0.35, ge=0.0, le=0.95)
     redact_pii: bool = True
     screen_compliance: bool = True
 
 
 class UserFeedbackRequest(BaseModel):
-    event_id: str
+    event_id: str = Field(..., min_length=1, max_length=128)
     task_completed: bool
-    rating: Optional[int] = None
-    outcome_category: str = "resolved"
-    correction_note: str = ""
-    function_name: Optional[str] = None
+    rating: Optional[int] = Field(default=None, ge=1, le=5)
+    outcome_category: str = Field(default="resolved", max_length=64)
+    correction_note: str = Field(default="", max_length=1000)
+    function_name: Optional[str] = Field(default=None, max_length=64)
 
 
 class EmbeddingsRequest(BaseModel):

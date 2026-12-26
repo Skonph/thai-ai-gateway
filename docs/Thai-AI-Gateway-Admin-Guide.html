@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Thai Enterprise AI Gateway (v1.4.1) — Admin Operational &amp; Compliance Attestation Guide</title>
+  <title>Thai Enterprise AI Gateway (v1.5.1) — Admin Operational &amp; Compliance Attestation Guide</title>
   <style>
     :root {
       --bg: #f8fafc;
@@ -152,11 +152,11 @@
 <body>
   <header class="topbar">
     <div>
-      <h1>Thai Enterprise AI Security, Compliance &amp; FinOps Gateway (v1.4.1) — Admin Operational Guide</h1>
+      <h1>Thai Enterprise AI Security, Compliance &amp; FinOps Gateway (v1.5.1) — Admin Operational Guide</h1>
       <p>Operator &amp; Auditor Runbook: PDPA/CCA/Sec. 112 Guardrails, Frontier Threat Packs, MCP Tool Guard, Compliance Dashboards &amp; Signed Reports, Quality Gate, AIP-C01 Value Routing, Anti-Evasion Canonicalizer, SSE/SDK Parity, Postgres/Redis State &amp; Attestation Packaging</p>
     </div>
     <div class="badge-row">
-      <span class="pill">v1.4.1 • SAR-2026-1222-002 PASS</span>
+      <span class="pill">v1.5.1 • SAR-TGW-2026-1226-001 PASS</span>
       <span class="pill pill-blue">100-Case Eval • 48-Case Attestation UAT</span>
     </div>
   </header>
@@ -191,6 +191,7 @@
         <a href="#sec12"><span class="sec-num">12.</span> Canonicalizer, SSE, SDK Parity &amp; Dist. State</a>
         <a href="#sec13"><span class="sec-num">13.</span> Compliance Attestation &amp; Auditor SOP</a>
         <a href="#sec14"><span class="sec-num">14.</span> Commercial Scale &amp; Troubleshooting</a>
+        <a href="#sec15"><span class="sec-num">15.</span> Input Quality, Chunking, Feedback &amp; HTML Dossier (v1.5.1)</a>
       </nav>
     </aside>
 
@@ -631,6 +632,21 @@ gh repo create Skonph/thai-ai-gateway \
   --description "Commercial Thai Enterprise AI Security, Compliance (PDPA, CCA B.E. 2560, Sec. 112), FinOps Virtual Key Broker &amp; Token Optimizer Gateway." \
   --source=. --remote=origin --push</pre>
         </div>
+      </section>
+
+      <!-- SECTION 15 (v1.5.x) -->
+      <section class="card" id="sec15">
+        <h2><span class="sec-tag sec-tag-warn">v1.5.1</span> 15. Input Quality, Multi-Strategy Chunking, User Feedback &amp; Auditor HTML Dossier</h2>
+        <table>
+          <thead><tr><th>Capability / Endpoint</th><th>Hardened Controls (<code>SAR-TGW-2026-1226-001</code>)</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>GET/PUT /v1/admin/policy/input-quality</code></td><td>Strict typed Pydantic schema (<code>extra="forbid"</code>, <code>min_signal_chars</code> 1–200).</td><td>Toggle HTML strip, Thai typography (<code>เเ→แ</code>, preserves Sara Am), PDF line-wrap repair, optional Thai digits, and noise collapse (preserves <code>*</code> PII masks).</td></tr>
+            <tr><td><code>POST /v1/ingest/prepare</code></td><td>Role-gated bypass flags (<code>redact_pii=false</code> / <code>screen_compliance=false</code> return <code>403</code> for non-admin/compliance), CCA Sec. 15 takedown + Frontier Threat Pack parity, max <code>200,000</code> chars (<code>413</code>), <code>chunk_size</code> 50–8000, semantic unit cap (<code>1000</code>), and pre-flight RPM/TPM quota (<code>429</code>).</td><td>Supports <code>fixed</code>, <code>recursive_sentence</code>, <code>hierarchical</code> (Markdown <code>#</code> &amp; Thai <code>ข้อ/มาตรา/หมวด</code>), and <code>semantic</code> strategies. Audits <code>INGEST_PREPARED</code> with explicit bypass flags.</td></tr>
+            <tr><td><code>POST /v1/feedback</code></td><td>Virtual key auth, RPM quota (<code>429</code>), cross-OU/cross-user BOLA protection (<code>403</code>), rating bounds (1–5), and PII scrubbing on <code>correction_note</code>.</td><td>Idempotent upsert linked to <code>event_id</code>; feeds Empirical-Bayes <code>task_completion_rate</code> and <code>cost-per-function</code> analytics + Prometheus gauges.</td></tr>
+            <tr><td><code>stream_chat</code> Input Quality Parity</td><td><code>InputQualityEngine</code> runs strictly <em>after</em> <code>_preflight_screen_inbound()</code> on sync, async &amp; streaming paths.</td><td>Final SSE chunk exposes <code>governance.input_quality</code>.</td></tr>
+            <tr><td>Auditor HTML Compliance Dossier</td><td><code>HMAC-SHA256 SIGNED</code> / <code>UNSIGNED</code> badge, CCA Sec. 26 <code>genesis_hash</code>/<code>head_hash</code>, 6 KPI cards, Remediation Executions table, 50-row truncation notices, Print/PDF button &amp; DPO sign-off footer.</td><td>Export via <code>GET /v1/admin/compliance/reports/{id}/export?format=html</code>. Set <code>COMPLIANCE_REPORT_SIGNING_SECRET</code> to sign.</td></tr>
+          </tbody>
+        </table>
       </section>
     </main>
   </div>

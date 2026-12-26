@@ -80,7 +80,7 @@ class TestUatAttestationExport(unittest.TestCase):
                     self.assertFalse(f_el.text.startswith("="), f"Leading '=' in formula {f_el.text}")
         return roots
 
-    def test_template_mode_clean_48_cases(self) -> None:
+    def test_template_mode_clean_54_cases(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "template.xlsx"
             proc = subprocess.run(
@@ -92,13 +92,13 @@ class TestUatAttestationExport(unittest.TestCase):
 
             s2 = roots["xl/worksheets/sheet2.xml"]
             rows = s2.findall(".//s:sheetData/s:row", NS)
-            self.assertEqual(len(rows), 49)  # 1 header + 48 cases
+            self.assertEqual(len(rows), 55)  # 1 header + 54 cases
             statuses = []
             for row in rows[1:]:
                 for cell in row.findall("s:c", NS):
                     if cell.attrib.get("r", "").startswith("K"):
                         statuses.append(_read_inline_cell_text(cell))
-            self.assertEqual(len(statuses), 48)
+            self.assertEqual(len(statuses), 54)
             self.assertTrue(all(s == "Not Run" for s in statuses))
 
             # Verify Compliance Attestation Matrix uses wildcard COUNTIFS

@@ -90,6 +90,49 @@ jobs:
           python3 -m pip install "setuptools>=84.1.0" pip-audit==2.9.0 -e ".[prod]"
           pip-audit --skip-editable --desc --progress-spinner off
 
+      - name: Install Sigstore Cosign (for Trivy binary signature check)
+        uses: sigstore/cosign-installer@v3
+
+      - name: Trivy IaC Config Scan (Dockerfile, v0.69.3 Cosign-verified)
+        env:
+          TRIVY_VERSION: "0.69.3"
+        shell: bash
+        run: |
+          TAR="${RUNNER_TEMP}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          BUNDLE="${TAR}.sigstore.json"
+          curl -fsSL --proto '=https' --tlsv1.2 \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            -o "${TAR}"
+          curl -fsSL --proto '=https' --tlsv1.2 \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz.sigstore.json" \
+            -o "${BUNDLE}"
+          cosign verify-blob \
+            --certificate-identity-regexp 'https://github\.com/aquasecurity/' \
+            --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+            --bundle "${BUNDLE}" \
+            "${TAR}"
+          tar -xzf "${TAR}" -C "${RUNNER_TEMP}" trivy
+          "${RUNNER_TEMP}/trivy" config --severity CRITICAL,HIGH --exit-code 1 Dockerfile
+
+  fastapi-http-tests:
+    name: Full FastAPI HTTP & Pen-Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pinned runtime deps & run full FastAPI HTTP test suite
+        run: |
+          python3 -m pip install -r requirements-docker.txt -e ".[prod]"
+          PYTHONPATH=src python3 -m unittest discover -s tests -v
+
   distributed-state-integration:
     name: Distributed State Integration (PostgreSQL 16 + Redis 7)
     runs-on: ubuntu-latest

@@ -4,11 +4,11 @@ Zero-dependency Compliance Attestation UAT Workbook Generator for `thai-ai-gatew
 
 Produces a styled, Excel & Apple Numbers-compatible 5-tab OOXML `.xlsx` workbook
 using pure Python 3.11+ stdlib (`zipfile` + escaped XML inline strings, zero `openpyxl`):
-  1. Test Summary                  — Metadata, 48-case scorecard, 13-category roll-up & Release Gates
-  2. Test Procedures               — TGW-01..TGW-48 with compliance clauses, proofs & dropdown status
+  1. Test Summary                  — Metadata, 54-case scorecard, 14-category roll-up & Release Gates
+  2. Test Procedures               — TGW-01..TGW-54 with compliance clauses, proofs & dropdown status
   3. Compliance Attestation Matrix — COUNTIFS roll-up across 8 frameworks (ATTESTED / INCOMPLETE)
   4. Evidence & Sign-Off Provenance — Git/CI/Report SHA-256 registry + 5-role SoD sign-off block
-  5. Reference & API Checks        — Statute, control & v1.4.1 endpoint quick-reference
+  5. Reference & API Checks        — Statute, control & v1.5.1 endpoint quick-reference
 
 Modes:
   --mode template : Clean reusable `Not Run` template (safe to commit to Git)
@@ -36,9 +36,9 @@ from xml.sax.saxutils import escape as xml_escape
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_AUDIT_ROOT = REPO_ROOT.parent / "security-audit" / "reports"
-GATEWAY_VERSION = "1.4.1"
+GATEWAY_VERSION = "1.5.1"
 POLICY_BUNDLE_VERSION = "v1.0.0"
-SECURITY_AUDIT_REF = "SAR-2026-1222-002"
+SECURITY_AUDIT_REF = "SAR-TGW-2026-1226-001"
 
 # (tc_id, category, title, priority, surface, preconditions, steps, expected,
 #  frameworks, auto_proof, evidence_artifact, gate, auto_key)
@@ -489,6 +489,61 @@ TEST_CASES: List[Tuple[str, ...]] = [
         "python3.12 scripts/export_uat_attestation.py --mode hydrate --bundle-dir <dir>",
         "<bundle-dir>/SHA256SUMS (all OK)", "Mandatory", "bundle_ok",
     ),
+    # --- Category 14: v1.5.x Input Quality, Chunking, Feedback & HTML Dossier (6) ---
+    (
+        "TGW-49", "v1.5.x Input Quality, Chunking, Feedback & HTML Dossier", "Bilingual Input Quality Cleaning & Sync/Stream Parity (TGW-F-03)", "P1",
+        "Unit / FastAPI / Stream", "input_quality_policy enabled.",
+        "1. Submit noisy Thai/HTML/PDF text (double Sara E, ZWSP, broken hyphen) to /v1/chat/completions (sync & stream=true).\n2. Verify * PII masks remain intact.",
+        "HTML stripped, Thai typography normalized (Sara Am preserved), PII masks intact, and stream_chat emits governance.input_quality.",
+        "ISO 42001 A.6.2.8; OWASP LLM01; OWASP API 2023",
+        "tests/test_input_quality_and_chunking.py",
+        "Unit test + SSE stream governance payload", "Mandatory", "unit_ok",
+    ),
+    (
+        "TGW-50", "v1.5.x Input Quality, Chunking, Feedback & HTML Dossier", "/v1/ingest/prepare Chunking, PII Redaction, Threat Packs & CCA Sec. 15 Quarantine", "P0",
+        "API / Unit", "Active CCA Sec. 15 takedown notice & Frontier Threat Packs configured.",
+        "1. POST /v1/ingest/prepare with hierarchical/semantic strategies.\n2. Include PII, prompt injection, takedown phrase & threat-pack text.",
+        "Clean chunks returned with parent/child links; PII masked; injection, CCA Sec. 15 & threat-pack chunks quarantined; INGEST_PREPARED logged.",
+        "PDPA B.E. 2562; CCA B.E. 2560 Sec. 15 & 26; OWASP LLM08; OWASP API 2023",
+        "tests/test_input_quality_and_chunking.py",
+        "HTTP 200 JSON + quarantined[] + CCA audit event", "Mandatory", "unit_ok",
+    ),
+    (
+        "TGW-51", "v1.5.x Input Quality, Chunking, Feedback & HTML Dossier", "/v1/ingest/prepare Role-Gated Screening Bypass Flags (TGW-F-01)", "P0",
+        "API / Pen-Test", "Non-admin member key and admin/compliance key available.",
+        "1. Call POST /v1/ingest/prepare with redact_pii=false or screen_compliance=false as member.\n2. Repeat as admin/compliance.",
+        "Member receives HTTP 403 Forbidden; admin/compliance succeeds with pii_redaction_bypassed/compliance_screen_bypassed audit flags.",
+        "PDPA B.E. 2562; CCA B.E. 2560 Sec. 15; OWASP API 2023; OWASP LLM08",
+        "tests/test_input_quality_and_chunking.py",
+        "HTTP 403 (member) + audited bypass metadata (admin)", "Mandatory", "unit_ok",
+    ),
+    (
+        "TGW-52", "v1.5.x Input Quality, Chunking, Feedback & HTML Dossier", "/v1/ingest/prepare & /v1/feedback Bounds, Semantic Cap & RPM Quota (TGW-F-02)", "P0",
+        "API / Unit", "Virtual key with tight RPM quota configured.",
+        "1. Send content > 200,000 chars or invalid chunk_size to /v1/ingest/prepare.\n2. Exceed RPM quota on /v1/ingest/prepare and /v1/feedback.",
+        "Oversized/out-of-range payloads rejected (413/422/400); semantic chunker capped; quota exhaustion returns HTTP 429.",
+        "OWASP API 2023; OWASP LLM10",
+        "tests/test_input_quality_and_chunking.py + tests/test_feedback_and_business_metrics.py",
+        "HTTP 413/422/400/429 responses", "Mandatory", "unit_ok",
+    ),
+    (
+        "TGW-53", "v1.5.x Input Quality, Chunking, Feedback & HTML Dossier", "/v1/feedback BOLA Isolation, Rating Bounds, PII Scrub & Business Metrics", "P0",
+        "API / Unit", "Two users across different OUs & completed chat event_id.",
+        "1. Submit feedback from another user/OU.\n2. Submit valid feedback with Thai mobile PII in correction_note and query value-analytics + /metrics.",
+        "Cross-OU/cross-user returns 403; note PII redacted; by_function & Prometheus report task_completion_rate and cost_per_completed_task.",
+        "PDPA B.E. 2562; OWASP API 2023; ISO 42001 Clause 9.1; NIST AI RMF",
+        "tests/test_feedback_and_business_metrics.py",
+        "HTTP 403/200 JSON + /v1/admin/finops/value-analytics + /metrics", "Mandatory", "unit_ok",
+    ),
+    (
+        "TGW-54", "v1.5.x Input Quality, Chunking, Feedback & HTML Dossier", "Upgraded HTML Compliance Dossier (HMAC Badge, Chain Proof, Truncation & DPO Sign-Off)", "P1",
+        "API / Unit / Browser", "COMPLIANCE_REPORT_SIGNING_SECRET configured; >50 records in scope.",
+        "1. Export compliance report as HTML via GET /v1/admin/compliance/reports/{id}/export?format=html.\n2. Inspect badge, hashes, tables, and sign-off.",
+        "Shows HMAC-SHA256 SIGNED badge, CCA Sec. 26 genesis/head hashes, 6 KPI cards, Remediation table, 50-row truncation notice, Print button, XSS escaping & DPO sign-off.",
+        "CCA B.E. 2560 Sec. 26; ISO 42001 Clause 9.1; EU AI Act Art. 12; SLSA v1.0",
+        "tests/test_compliance_reporting_remediation.py",
+        "Exported HTML dossier + unit test pass", "Mandatory", "unit_ok",
+    ),
 ]
 
 CATEGORIES = [
@@ -505,6 +560,7 @@ CATEGORIES = [
     "AIP-C01 Value Routing & ROI",
     "v1.4.0 Production Core & SDK Parity",
     "v1.4.1 Security Audit & Attestation",
+    "v1.5.x Input Quality, Chunking, Feedback & HTML Dossier",
 ]
 
 FRAMEWORKS = [
@@ -532,7 +588,8 @@ REFERENCE_ROWS = [
     ("AIP-C01 Value Routing & ROI", "finops/value_engine.py + routing/providers.py", "balanced_value / max_value_per_dollar / min_cost / max_quality, Pareto frontier & What-If", "TGW-36..TGW-37"),
     ("Async Transport, SSE & SDK Parity", "http_transport.py + stream_guard.py + gateway_routes.py", "Pooled SSRF-safe httpx, 160/64 lookahead SSE, /v1/embeddings, Anthropic /v1/messages", "TGW-39..TGW-40, TGW-42"),
     ("Distributed Production State", "storage/{protocol,postgres_store,redis_state}.py", "Optional [prod] PostgreSQL 16 + Redis 7 Lua RPM & JSON-ACL transactional semantic cache", "TGW-43"),
-    ("Security Audit, BFLA & Supply Chain", "ci.yml + software-release.yml + security-audit/", "gitleaks, bandit, pip-audit, Cosign trivy, SLSA, AST checks (7/7 PASS) & SHA256SUMS bundle", "TGW-45..TGW-48"),
+    ("Security Audit, BFLA & Supply Chain", "ci.yml + software-release.yml + security-audit/", "gitleaks, bandit, pip-audit, Cosign trivy, SLSA, FastAPI CI job, AST checks & SHA256SUMS bundle", "TGW-45..TGW-48"),
+    ("Input Quality, Chunking & Feedback Metrics", "input_quality.py + chunker.py + /v1/ingest/prepare + /v1/feedback", "Thai/EN cleaner, 4 chunking strategies, role-gated bypass flags, bounds/RPM, Empirical-Bayes task completion & HTML dossier", "TGW-49..TGW-54"),
 ]
 
 
@@ -786,7 +843,7 @@ def build_workbook_sheets(mode: str, evidence: Dict[str, Any]) -> Dict[str, str]
     # ---- Sheet 1: Test Summary ----
     s1: List[str] = [
         _row(1, [_cell_inline("A1", f"Thai Enterprise AI Gateway (v{GATEWAY_VERSION}) — Compliance Attestation UAT Workbook", 1)], 30),
-        _row(2, [_cell_inline("A2", f"48-Case Verification & Auditor Evidence Pack · Policy Bundle {POLICY_BUNDLE_VERSION} · Security Audit {SECURITY_AUDIT_REF}", 2)], 20),
+        _row(2, [_cell_inline("A2", f"54-Case Verification & Auditor Evidence Pack · Policy Bundle {POLICY_BUNDLE_VERSION} · Security Audit {SECURITY_AUDIT_REF}", 2)], 20),
         _row(4, [_cell_inline("A4", "1. Environment & Attestation Run Metadata", 3)], 22),
     ]
     meta = [
@@ -806,7 +863,7 @@ def build_workbook_sheets(mode: str, evidence: Dict[str, Any]) -> Dict[str, str]
         _cell_inline("A14", "Metric", 4), _cell_inline("B14", "Count / Value", 4), _cell_inline("C14", "Formula / Notes", 4)
     ], 22))
     score_rows = [
-        (15, "Total Test Cases", f"COUNTA('Test Procedures'!A2:A{last_tc_row})", 10, "48 attestation cases (TGW-01 to TGW-48)"),
+        (15, "Total Test Cases", f"COUNTA('Test Procedures'!A2:A{last_tc_row})", 10, "54 attestation cases (TGW-01 to TGW-54)"),
         (16, "Passed", f"COUNTIF('Test Procedures'!K2:K{last_tc_row},\"Pass\")", 6, "Verified Pass rows (automated or manual)"),
         (17, "Failed", f"COUNTIF('Test Procedures'!K2:K{last_tc_row},\"Fail\")", 8, "Document defect ticket & retest before Go-Live"),
         (18, "Blocked", f"COUNTIF('Test Procedures'!K2:K{last_tc_row},\"Blocked\")", 14, "Missing env prerequisite / external dependency"),
@@ -862,7 +919,7 @@ def build_workbook_sheets(mode: str, evidence: Dict[str, Any]) -> Dict[str, str]
         freeze_row=2,
     )
 
-    # ---- Sheet 2: Test Procedures (48 rows, cols A..O) ----
+    # ---- Sheet 2: Test Procedures (54 rows, cols A..O) ----
     headers = [
         "TC ID", "Category", "Test Case Title", "Priority", "Surface / Tool",
         "Preconditions", "Test Steps", "Expected Result", "Actual Result",
@@ -985,7 +1042,7 @@ def build_workbook_sheets(mode: str, evidence: Dict[str, Any]) -> Dict[str, str]
         ], 24),
     ]
     prov_rows = [
-        ("Gateway Release Tag", f"v{GATEWAY_VERSION}", evidence["git_sha"] if is_hydrate else "c7a7e6f14ba5 (update per release)", "git verify-tag / gh release view v1.4.1", "Verified" if is_hydrate else "Pending"),
+        ("Gateway Release Tag", f"v{GATEWAY_VERSION}", evidence["git_sha"] if is_hydrate else "update per release", f"git verify-tag / gh release view v{GATEWAY_VERSION}", "Verified" if is_hydrate else "Pending"),
         ("Policy Rule-Pack Manifest", POLICY_BUNDLE_VERSION, evidence["manifest_sha256"] if is_hydrate else "<sha256 of config/rule_packs/manifest.json>", "python3.12 scripts/validate_rule_packs.py --check", "PASS" if (is_hydrate and evidence["rule_pack_ok"]) else "Pending"),
         ("Offline Eval Report (100 Cases)", "eval_report.json", evidence["eval_sha256"] if is_hydrate else "<sha256 of evals/reports/eval_report.json>", "PYTHONPATH=src python3.12 evals/run_evals.py", "PASS" if (is_hydrate and evidence["eval_ok"]) else "Pending"),
         ("GitHub Actions CI Pipeline", "ci.yml (3 jobs)", "https://github.com/Skonph/thai-ai-gateway/actions/runs/50928322435", "gh run view 50928322435", "Record per run"),
@@ -1032,8 +1089,8 @@ def build_workbook_sheets(mode: str, evidence: Dict[str, Any]) -> Dict[str, str]
 
     # ---- Sheet 5: Reference & API Checks ----
     s5 = [
-        _row(1, [_cell_inline("A1", "Reference: Statutory Controls, Code Modules & v1.4.1 Endpoint Index", 1)], 28),
-        _row(2, [_cell_inline("A2", "Quick-reference mapping for operators and external auditors running TGW-01 through TGW-48.", 2)], 20),
+        _row(1, [_cell_inline("A1", f"Reference: Statutory Controls, Code Modules & v{GATEWAY_VERSION} Endpoint Index", 1)], 28),
+        _row(2, [_cell_inline("A2", "Quick-reference mapping for operators and external auditors running TGW-01 through TGW-54.", 2)], 20),
         _row(3, [
             _cell_inline("A3", "Domain / Statute", 4), _cell_inline("B3", "Module / Primary Endpoint", 4),
             _cell_inline("C3", "Key Control Summary", 4), _cell_inline("D3", "Mapped UAT IDs", 4),

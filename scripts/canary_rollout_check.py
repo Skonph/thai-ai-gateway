@@ -28,6 +28,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import sys
 from pathlib import Path, PurePosixPath
 import sys
 import tarfile
@@ -84,7 +85,10 @@ def safe_extract_tarball(tarball_path: Path, dest_dir: Path) -> Path:
             target = (dest_resolved / posix).resolve()
             if target != dest_resolved and dest_resolved not in target.parents:
                 raise CanaryVerificationError(f"Tarball member escapes destination directory: '{m.name}'")
-        tf.extractall(path=dest_resolved, members=members)
+        if sys.version_info >= (3, 12):
+            tf.extractall(path=dest_resolved, members=members, filter="data")
+        else:
+            tf.extractall(path=dest_resolved, members=members)
 
     manifest_candidates = list(dest_resolved.rglob("manifest.json"))
     if len(manifest_candidates) != 1:

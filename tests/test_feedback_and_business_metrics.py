@@ -208,6 +208,28 @@ class FeedbackAndBusinessMetricsTests(unittest.TestCase):
         finally:
             store.close()
 
+    def test_tgw_f02_feedback_rpm_quota_enforced(self):
+        store = SqliteGatewayStore(":memory:", seed_defaults=True)
+        try:
+            pipeline = GatewayPipeline(store=store, provider_invoker=_echo_provider)
+            bob_key = "tgw_live_demo0001_localdevonly"
+            chat = pipeline.process_chat(
+                authorization_header=f"Bearer {bob_key}",
+                messages=[{"role": "user", "content": "Hello"}],
+            )
+            ev_id = chat["governance"]["event_id"]
+            # Consume RPM budget (chat already counted 1)
+            store.upsert_user("bob@corp.th", "ou-engineering", "Bob Engineer", rpm_limit=1)
+            with self.assertRaises(GatewayPipelineError) as ctx_429:
+                pipeline.record_user_feedback(
+                    authorization_header=f"Bearer {bob_key}",
+                    event_id=ev_id,
+                    task_completed=True,
+                )
+            self.assertEqual(ctx_429.exception.status_code, 429)
+        finally:
+            store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

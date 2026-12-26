@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import PlainTextResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..compliance.remediation import VALID_CONNECTOR_TYPES
 from ..compliance.reporting import ComplianceReportGenerator
@@ -21,6 +21,19 @@ def require_admin_key(x_admin_key: str = Header(default="")) -> None:
     expected = os.getenv("ADMIN_API_KEY", "tgw-admin-change-me-in-prod")
     if not x_admin_key or x_admin_key != expected:
         raise HTTPException(status_code=401, detail="Invalid or missing X-Admin-Key")
+
+
+class InputQualityPolicyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    strip_html: bool = True
+    normalize_thai_typography: bool = True
+    repair_pdf_linebreaks: bool = True
+    normalize_thai_digits: bool = False
+    collapse_repeated_noise: bool = True
+    clean_rag_chunks: bool = True
+    min_signal_chars: int = Field(default=2, ge=1, le=200)
 
 
 class CustomPiiRuleIn(BaseModel):
@@ -699,7 +712,7 @@ def create_admin_router(pipeline: GatewayPipeline) -> APIRouter:
         return pipeline.store.get_policy("input_quality_policy")
 
     @router.put("/policy/input-quality")
-    def update_input_quality_policy(body: Dict[str, Any]) -> Dict[str, Any]:
-        return pipeline.store.set_policy("input_quality_policy", body)
+    def update_input_quality_policy(body: InputQualityPolicyIn) -> Dict[str, Any]:
+        return pipeline.store.set_policy("input_quality_policy", body.model_dump())
 
     return router

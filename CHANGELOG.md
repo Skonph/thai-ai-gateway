@@ -10,6 +10,7 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 
 | Version | Date | Tag / Commit | Headline Upgrades | Verification Gate | Release |
 |---|---|---|---|---|---|
+| **`v1.5.1`** | 2026-12-26 | `v1.5.1` | Closed all `SAR-TGW-2026-1226-001` audit findings (`TGW-F-01`–`TGW-F-05` + `TGW-A-01`): role-gated `/v1/ingest/prepare` bypass flags + CCA §15 & Threat Pack parity; bounds/semantic cap & RPM quotas; `stream_chat` input quality parity & typed policy schema; pinned `requirements-docker.txt` + PR Trivy gate + `tarfile` `filter="data"`; `create_app()` kwargs & CI FastAPI HTTP job; 54-case UAT workbook + Admin Guide `sec15` | `96` unit/HTTP tests · `100/100` evals · `7/7` portfolio audit PASS | [Release v1.5.1](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.1) |
 | **`v1.5.0`** | 2026-12-26 | `v1.5.0` (`54d93bc`) | Auditor-ready HMAC-signed HTML compliance report; bilingual Input Quality & 4-strategy Chunking Engine (`POST /v1/ingest/prepare`); User Feedback (`POST /v1/feedback`), `task_completion_rate` & `cost-per-function` metrics | `92` unit tests · `100/100` evals · PG16/Redis7 · Trivy + Cosign | [Release v1.5.0](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.0) |
 | **`v1.4.1`** | 2026-12-22 | `v1.4.1` (`c7a7e6f`) | Unified inbound preflight screening parity across sync, async & streaming (`F-01` / `SAR-2026-1222-002`); 48-case 5-tab UAT workbook + zero-dep attestation exporter | `80` unit/pen tests · `100/100` evals · `SAR` closed | [Release v1.4.1](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.4.1) |
 | **`v1.4.0`** | 2026-12-21 | `v1.4.0` (`712b301`) | Pre-scan Unicode/homoglyph/encoding canonicalizer; pooled async `httpx` transport; SSE `SafetyLookaheadStreamer`; OpenAI `tools`/`embeddings` & Anthropic `/v1/messages` parity; pluggable PostgreSQL 16 + Redis 7 state; OWASP API Top 10 pen-tests & `pip-audit` SCA | `100%` evasion block (`12/12`) · `30.5×` async RPS · PG16/Redis7 | [Release v1.4.0](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.4.0) |
@@ -22,6 +23,21 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 ---
 
 ## Detailed Release Notes
+
+## [v1.5.1] - 2026-12-26
+
+### Security (`SAR-TGW-2026-1226-001` Closure)
+- **`TGW-F-01` (Medium 6.5):** Restricted `redact_pii=false` and `screen_compliance=false` on `POST /v1/ingest/prepare` strictly to `admin`/`compliance` roles (`403` otherwise) with explicit audit flags (`pii_redaction_bypassed`, `compliance_screen_bypassed`); added **CCA B.E. 2560 Sec. 15 takedown** and **Frontier Threat Rule Pack** screening parity to chunk ingestion.
+- **`TGW-F-02` (Medium 6.5):** Enforced Pydantic & pipeline bounds on `/v1/ingest/prepare` (`content <= 200,000` chars / `413`, `chunk_size` 50–8000, `chunk_overlap` 0–2000, `semantic_threshold` 0.0–0.95), capped semantic chunker units (`MAX_SEMANTIC_UNITS = 1000`), and enforced pre-flight RPM/TPM quotas (`429`) on both `/v1/ingest/prepare` and `/v1/feedback`.
+- **`TGW-F-03` (Low 3.1):** Added `InputQualityEngine` normalization & `governance.input_quality` telemetry to `stream_chat()` post-preflight for full sync/async/stream parity, and replaced the untyped `PUT /v1/admin/policy/input-quality` dict with strict `InputQualityPolicyIn` (`extra="forbid"`).
+- **`TGW-F-04` (Low 2.5):** Pinned `Dockerfile` runtime dependencies via exact CI-verified `requirements-docker.txt`, added Cosign-verified `trivy config --severity CRITICAL,HIGH --exit-code 1 Dockerfile` to `.github/workflows/ci.yml`, and passed `filter="data"` to `tarfile.extractall()` on Python 3.12+ in `scripts/canary_rollout_check.py`.
+- **`TGW-F-05` (Low 3.3):** Updated `create_app()` to accept optional `store` and `provider_invoker` kwargs and added a dedicated **`fastapi-http-tests`** job to `.github/workflows/ci.yml` so HTTP route & pen-tests never silently skip in CI.
+
+### Changed (`TGW-A-01`)
+- Synced clean UAT attestation workbook (`docs/Thai-AI-Gateway-Test-Procedure.xlsx`) from `48 → 54` cases (`TGW-49`–`TGW-54`, Category 14) via `scripts/export_uat_attestation.py` and updated `tests/test_uat_attestation_export.py`.
+- Updated Interactive Admin Operational Guide (`docs/Thai-AI-Gateway-Admin-Guide.html`) to `v1.5.1` (`SAR-TGW-2026-1226-001 PASS`) and added **`sec15`** covering Input Quality, Chunking, Feedback Business Metrics, and the HTML Compliance Dossier.
+
+---
 
 ## [v1.5.0] - 2026-12-26
 

@@ -1,0 +1,7 @@
+# Exact CI-verified runtime dependency pins for reproducible Docker builds (TGW-F-04).
+# Verified clean by pip-audit 2.9.0 in GitHub Actions run 51933220186.
+fastapi==0.168.5
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+httpx==0.29.0
+boto3==1.45.8
