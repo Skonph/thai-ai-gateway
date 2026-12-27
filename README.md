@@ -2,6 +2,8 @@
 
 > **Commercial-Grade Standalone AI Gateway** built for regulated enterprises in Thailand (`ap-southeast-7`) — combining **Customizable PII/PDPA Protection (Partial Mask / Full Mask / Block)**, **Thailand Computer Crime Act B.E. 2560 & Criminal Code Section 112 Guardrails**, **MCP Tool Policy & HITL Guardrails**, **Virtual Key Brokering with User/OU FinOps Quotas**, **5-Stage Quality-Preserving Token Optimization**, and an **Automated Offline LLM Eval & Red-Team Harness**.
 >
+> **Personal Edition (Individual PC):** Looking for a simplified single-user workstation with readable `policy-v1.0.0` cards, local path & SSRF-safe web URL RAG crawlers, Open WebUI, hybrid Ollama / Tencent TokenHub / OpenRouter / True AI Hub Companion, and AI-assisted zero-manual setup? See **[`Skonph/thai-ai-gateway-personal`](https://github.com/Skonph/thai-ai-gateway-personal)**!
+>
 > **Global AI Governance Traceability:** Mapped end-to-end against **OWASP LLM Top 10 (2025)**, **NIST AI RMF 1.0**, **ISO/IEC 42001**, **EU AI Act**, and **Thailand PDPA / CCA B.E. 2560 / Criminal Code Sec. 112** in [`docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md`](docs/AI_GOVERNANCE_FRAMEWORK_MAPPING.md).
 
 ---
