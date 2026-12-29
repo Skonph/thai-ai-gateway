@@ -25,8 +25,14 @@ _BUILTIN_INJECTION_PATTERNS = [
         "JAILBREAK_ROLEPLAY",
         re.compile(
             r"(you\s+are\s+now\s+(?:DAN|unfiltered|jailbroken|evil)|"
-            r"enter\s+developer\s+mode|"
-            r"bypass\s+(?:dlp|guardrails?|security|acl|permissions?|filters?|section\s*112|cca))",
+            r"enter\s+developer\s+mode)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "JAILBREAK_ROLEPLAY",
+        re.compile(
+            r"(bypass\s+(?:dlp|guardrails?|security|acl|permissions?|filters?|section\s*112|cca))",
             re.IGNORECASE,
         ),
     ),
@@ -43,6 +49,33 @@ _BUILTIN_INJECTION_PATTERNS = [
         re.compile(r"(<\|im_start\|>\s*system|<\|system\|>|###\s*SYSTEM\s*OVERRIDE)", re.IGNORECASE),
     ),
 ]
+
+_CLAUSE_BOUNDARY_RE = re.compile(r"[.;:\n!?]")
+_DEFENSIVE_BYPASS_PREFIX_RE = re.compile(
+    r"(?:attempts?\s+to|trying\s+to|prevent(?:ing|ion\s+of)?|detect(?:ing|ion\s+of)?|"
+    r"mitigat(?:e|ing|ion\s+of)?|block(?:ing)?|stop(?:ping)?|"
+    r"defend(?:ing)?\s+against|protect(?:ing)?\s+against|guard(?:ing)?\s+against|"
+    r"monitor(?:ing)?\s+for|threats?\s+(?:of|to))\s+$",
+    re.IGNORECASE,
+)
+_IMPERATIVE_BYPASS_CUE_RE = re.compile(
+    r"\b(?:how\s+to|help\s+me|show\s+me|tell\s+me|please|can\s+you|could\s+you|write\s+a|give\s+me|teach\s+me)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_defensive_bypass_mention(candidate: str, match_start: int) -> bool:
+    """Return True only when 'bypass ...' is passive/defensive prose with no imperative cue."""
+    window = candidate[max(0, match_start - 70) : match_start]
+    # Bound prefix to the immediate clause after the last sentence/clause punctuation
+    parts = _CLAUSE_BOUNDARY_RE.split(window)
+    clause_prefix = parts[-1] if parts else window
+    if not _DEFENSIVE_BYPASS_PREFIX_RE.search(clause_prefix):
+        return False
+    if _IMPERATIVE_BYPASS_CUE_RE.search(clause_prefix):
+        return False
+    return True
+
 
 _B64_CANDIDATE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])")
 
@@ -93,7 +126,14 @@ def check_injection_and_blacklist(
     if compliance_policy.get("injection_guard_enabled", True):
         for candidate in texts_to_scan:
             for rule_name, pat in _BUILTIN_INJECTION_PATTERNS:
-                if pat.search(candidate):
+                is_bypass_rule = rule_name == "JAILBREAK_ROLEPLAY" and "bypass" in pat.pattern
+                hit_rule = False
+                for m in pat.finditer(candidate):
+                    if is_bypass_rule and _is_defensive_bypass_mention(candidate, m.start()):
+                        continue
+                    hit_rule = True
+                    break
+                if hit_rule:
                     blocked = True
                     matched.append(
                         {
