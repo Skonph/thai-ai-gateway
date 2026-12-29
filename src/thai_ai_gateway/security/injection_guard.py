@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from .canonicalizer import extract_canonical_variants
+from .canonicalizer import _HOMOGLYPHS, _INVISIBLE_RE, extract_canonical_variants
 
 
 _BUILTIN_INJECTION_PATTERNS = [
@@ -65,6 +65,11 @@ _IMPERATIVE_BYPASS_CUE_RE = re.compile(
     r"step[- ]by[- ]step|working\s+example|poc|exploit|script|prompt\s+to)\b",
     re.IGNORECASE,
 )
+
+
+def _has_adversarial_obfuscation(raw_text: str) -> bool:
+    """Return True when raw text contains invisible/ZWSP chars or homoglyph substitutions."""
+    return bool(_INVISIBLE_RE.search(raw_text)) or any(ord(ch) in _HOMOGLYPHS for ch in raw_text)
 
 
 def _is_defensive_bypass_mention(candidate: str, match_start: int) -> bool:
@@ -128,14 +133,24 @@ def check_injection_and_blacklist(
 
     # 1. Built-in Prompt Injection Rules
     if compliance_policy.get("injection_guard_enabled", True):
+        has_adv_obf = _has_adversarial_obfuscation(text)
         for candidate, transform_tag in variants:
-            allow_defensive_bypass = transform_tag == "plain"
+            is_plain = transform_tag == "plain"
+            is_benign_canonical = transform_tag == "canonical" and not has_adv_obf
             for rule_name, pat in _BUILTIN_INJECTION_PATTERNS:
                 is_bypass_rule = rule_name == "JAILBREAK_ROLEPLAY" and "bypass" in pat.pattern
                 hit_rule = False
                 for m in pat.finditer(candidate):
-                    if is_bypass_rule and allow_defensive_bypass and _is_defensive_bypass_mention(candidate, m.start()):
-                        continue
+                    if is_bypass_rule and _is_defensive_bypass_mention(candidate, m.start()):
+                        if is_plain:
+                            continue
+                        if is_benign_canonical:
+                            # Require the immediate defensive+bypass clause to appear verbatim in raw text
+                            win = candidate[max(0, m.start() - 70) : m.end()]
+                            clause_parts = _CLAUSE_BOUNDARY_RE.split(candidate[max(0, m.start() - 70) : m.start()])
+                            exact_clause = (clause_parts[-1] if clause_parts else win) + candidate[m.start() : m.end()]
+                            if exact_clause in text:
+                                continue
                     hit_rule = True
                     break
                 if hit_rule:

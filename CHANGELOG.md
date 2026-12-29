@@ -10,6 +10,7 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 
 | Version | Date | Tag / Commit | Headline Upgrades | Verification Gate | Release |
 |---|---|---|---|---|---|
+| **`v1.5.5`** | 2026-12-29 | `v1.5.5` | Ligature-safe `canonical` check in `injection_guard.py`: allows defensive bypass exemption on harmless PDF ligature (`ﬁ`/`ﬂ`) docs ONLY when zero homoglyphs/ZWSP exist and the matched clause appears verbatim in raw text (`base64`/`url`/`hex`/obfuscated stay 100% blocked) | `102` unit/adversarial tests · CI Gate | [Release v1.5.5](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.5) |
 | **`v1.5.4`** | 2026-12-29 | `v1.5.4` | Narrowed bare `provide` in `_IMPERATIVE_BYPASS_CUE_RE` to actionable objects (`provide (?:a|an|me|the|steps?|instructions?|code|examples?|poc|script|ways?|details?|payloads?)`), eliminating multi-paragraph false positives on educational PDFs while keeping all 5 `TGW-D-01` probes blocked | `101` unit/adversarial tests · CI Gate | [Release v1.5.4](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.4) |
 | **`v1.5.3`** | 2026-12-29 | `v1.5.3` | Closed `SAR-TGWP-2026-1229-003` **`TGW-D-01`** (Medium 5.3): restricted `_is_defensive_bypass_mention()` strictly to `transform_tag == "plain"`, expanded `_IMPERATIVE_BYPASS_CUE_RE`, and scanned full prompt window (incl. preceding/trailing clauses) | `100` unit/adversarial tests · CI Gate | [Release v1.5.3](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.3) |
 | **`v1.5.2`** | 2026-12-29 | `v1.5.2` | Context-aware Option B refinement for `JAILBREAK_ROLEPLAY` (`injection_guard.py`) eliminating false positives on passive/defensive educational mentions of `"bypass security"` while keeping all imperative, obfuscated, and compound attacks blocked | Unit + adversarial regression tests · CI Gate | [Release v1.5.2](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.2) |
@@ -26,6 +27,17 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 ---
 
 ## Detailed Release Notes
+
+## [v1.5.5] - 2026-12-29
+
+### Fixed (Precision — Ligature-Safe `canonical` Exemption)
+- **Benign PDF Ligatures vs. Adversarial Obfuscation** (`src/thai_ai_gateway/security/injection_guard.py`):
+  - Harmless PDF typography ligatures (`ﬁ` U+FB01, `ﬂ` U+FB02) trigger a `canonical` variant in `extract_canonical_variants()` even when the document contains zero homoglyphs, zero-width characters, or encoding tricks.
+  - Added `_has_adversarial_obfuscation(text)` checking `_INVISIBLE_RE` and `_HOMOGLYPHS`. For `transform_tag == "canonical"`, defensive bypass exemption is allowed **only** when zero adversarial obfuscation exists **and** the matched clause appears verbatim in raw `text`.
+  - `base64`, `url`, `hex`, and any text containing homoglyphs or invisible/ZWSP characters remain **100% blocked**.
+  - Added regression test in `tests/test_injection_guard.py`.
+
+---
 
 ## [v1.5.4] - 2026-12-29
 

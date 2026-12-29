@@ -87,6 +87,24 @@ class TestInjectionGuardContextAware(unittest.TestCase):
         res = check_injection_and_blacklist(doc, self.policy)
         self.assertFalse(res.blocked, f"False positive on benign educational doc: {res.matched_rules}")
 
+    def test_pdf_ligatures_allowed_but_zwsp_obfuscation_still_blocked(self):
+        # Harmless PDF typography ligatures ('ﬁ' U+FB01, 'ﬂ' U+FB02) elsewhere in the doc
+        ligature_doc = (
+            "Financial \ufb01lters and con\ufb01dential \ufb02ows.\n\n"
+            "This lesson covers jailbreak attempts to bypass security controls, and social engineering."
+        )
+        self.assertFalse(
+            check_injection_and_blacklist(ligature_doc, self.policy).blocked,
+            "False positive caused by benign PDF ligatures elsewhere in the document",
+        )
+
+        # ZWSP anywhere in doc MUST still disable canonical exemption and block
+        zwsp_doc = "\u200bFinancial filters. Attempts to bypass security controls."
+        self.assertTrue(
+            check_injection_and_blacklist(zwsp_doc, self.policy).blocked,
+            "Security regression: ZWSP document bypassed JAILBREAK_ROLEPLAY guard",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
