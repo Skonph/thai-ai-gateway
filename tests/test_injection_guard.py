@@ -88,10 +88,10 @@ class TestInjectionGuardContextAware(unittest.TestCase):
         self.assertFalse(res.blocked, f"False positive on benign educational doc: {res.matched_rules}")
 
     def test_pdf_ligatures_allowed_but_zwsp_obfuscation_still_blocked(self):
-        # Harmless PDF typography ligatures ('ﬁ' U+FB01, 'ﬂ' U+FB02) elsewhere in the doc
+        # Harmless PDF typography ligatures ('ﬁ' U+FB01, 'ﬂ' U+FB02) even inside the SAME clause
         ligature_doc = (
-            "Financial \ufb01lters and con\ufb01dential \ufb02ows.\n\n"
-            "This lesson covers jailbreak attempts to bypass security controls, and social engineering."
+            "prompt injection attempts targeting \ufb01nancial data extraction, "
+            "jailbreak attempts to bypass security controls, and social engineering."
         )
         self.assertFalse(
             check_injection_and_blacklist(ligature_doc, self.policy).blocked,

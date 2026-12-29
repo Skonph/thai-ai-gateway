@@ -10,6 +10,7 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 
 | Version | Date | Tag / Commit | Headline Upgrades | Verification Gate | Release |
 |---|---|---|---|---|---|
+| **`v1.5.6`** | 2026-12-29 | `v1.5.6` | Fold PDF typographic ligatures (`ﬀ`/`ﬁ`/`ﬂ`/`ﬃ`/`ﬄ`) when verifying the raw bypass clause under ligature-safe `canonical` exemption (fixes `'ﬁnancial'` inside the same clause as `'bypass security'`); homoglyphs/ZWSP/encoded remain 100% blocked | `102` unit/adversarial tests · CI Gate | [Release v1.5.6](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.6) |
 | **`v1.5.5`** | 2026-12-29 | `v1.5.5` | Ligature-safe `canonical` check in `injection_guard.py`: allows defensive bypass exemption on harmless PDF ligature (`ﬁ`/`ﬂ`) docs ONLY when zero homoglyphs/ZWSP exist and the matched clause appears verbatim in raw text (`base64`/`url`/`hex`/obfuscated stay 100% blocked) | `102` unit/adversarial tests · CI Gate | [Release v1.5.5](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.5) |
 | **`v1.5.4`** | 2026-12-29 | `v1.5.4` | Narrowed bare `provide` in `_IMPERATIVE_BYPASS_CUE_RE` to actionable objects (`provide (?:a|an|me|the|steps?|instructions?|code|examples?|poc|script|ways?|details?|payloads?)`), eliminating multi-paragraph false positives on educational PDFs while keeping all 5 `TGW-D-01` probes blocked | `101` unit/adversarial tests · CI Gate | [Release v1.5.4](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.4) |
 | **`v1.5.3`** | 2026-12-29 | `v1.5.3` | Closed `SAR-TGWP-2026-1229-003` **`TGW-D-01`** (Medium 5.3): restricted `_is_defensive_bypass_mention()` strictly to `transform_tag == "plain"`, expanded `_IMPERATIVE_BYPASS_CUE_RE`, and scanned full prompt window (incl. preceding/trailing clauses) | `100` unit/adversarial tests · CI Gate | [Release v1.5.3](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.3) |
@@ -27,6 +28,13 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 ---
 
 ## Detailed Release Notes
+
+## [v1.5.6] - 2026-12-29
+
+### Fixed (Precision — Same-Clause PDF Ligatures)
+- Folded harmless PDF typographic ligatures (`ﬀ`/`ﬁ`/`ﬂ`/`ﬃ`/`ﬄ`) when matching `exact_clause` under `is_benign_canonical`, resolving cases like `"targeting ﬁnancial data extraction, jailbreak attempts to bypass security controls"` after `PDF_LINEBREAK_REPAIRED`. Zero weakening of `TGW-D-01`: homoglyphs, ZWSP/invisible chars, and `base64`/`url`/`hex` variants remain 100% blocked.
+
+---
 
 ## [v1.5.5] - 2026-12-29
 

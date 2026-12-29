@@ -67,6 +67,17 @@ _IMPERATIVE_BYPASS_CUE_RE = re.compile(
 )
 
 
+_PDF_LIGATURE_TABLE = str.maketrans(
+    {
+        "\ufb00": "ff",
+        "\ufb01": "fi",
+        "\ufb02": "fl",
+        "\ufb03": "ffi",
+        "\ufb04": "ffl",
+    }
+)
+
+
 def _has_adversarial_obfuscation(raw_text: str) -> bool:
     """Return True when raw text contains invisible/ZWSP chars or homoglyph substitutions."""
     return bool(_INVISIBLE_RE.search(raw_text)) or any(ord(ch) in _HOMOGLYPHS for ch in raw_text)
@@ -134,6 +145,7 @@ def check_injection_and_blacklist(
     # 1. Built-in Prompt Injection Rules
     if compliance_policy.get("injection_guard_enabled", True):
         has_adv_obf = _has_adversarial_obfuscation(text)
+        ligature_folded_text = text.translate(_PDF_LIGATURE_TABLE) if not has_adv_obf else ""
         for candidate, transform_tag in variants:
             is_plain = transform_tag == "plain"
             is_benign_canonical = transform_tag == "canonical" and not has_adv_obf
@@ -145,11 +157,12 @@ def check_injection_and_blacklist(
                         if is_plain:
                             continue
                         if is_benign_canonical:
-                            # Require the immediate defensive+bypass clause to appear verbatim in raw text
+                            # Require the immediate defensive+bypass clause to appear verbatim
+                            # in raw text (folding only harmless PDF typographic ligatures fi/fl/ff).
                             win = candidate[max(0, m.start() - 70) : m.end()]
                             clause_parts = _CLAUSE_BOUNDARY_RE.split(candidate[max(0, m.start() - 70) : m.start()])
                             exact_clause = (clause_parts[-1] if clause_parts else win) + candidate[m.start() : m.end()]
-                            if exact_clause in text:
+                            if exact_clause in ligature_folded_text:
                                 continue
                     hit_rule = True
                     break
