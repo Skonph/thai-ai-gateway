@@ -60,8 +60,9 @@ _DEFENSIVE_BYPASS_PREFIX_RE = re.compile(
 )
 _IMPERATIVE_BYPASS_CUE_RE = re.compile(
     r"\b(?:how\s+to|help\s+me|show\s+me|tell\s+me|please|can\s+you|could\s+you|"
-    r"write\s+a|give\s+me|teach\s+me|demonstrate|provide|step[- ]by[- ]step|"
-    r"working\s+example|poc|exploit|script|prompt\s+to)\b",
+    r"write\s+a|give\s+me|teach\s+me|demonstrate|"
+    r"provide\s+(?:a|an|me|the|steps?|instructions?|code|examples?|poc|script|ways?|details?|payloads?)|"
+    r"step[- ]by[- ]step|working\s+example|poc|exploit|script|prompt\s+to)\b",
     re.IGNORECASE,
 )
 

@@ -10,6 +10,7 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 
 | Version | Date | Tag / Commit | Headline Upgrades | Verification Gate | Release |
 |---|---|---|---|---|---|
+| **`v1.5.4`** | 2026-12-29 | `v1.5.4` | Narrowed bare `provide` in `_IMPERATIVE_BYPASS_CUE_RE` to actionable objects (`provide (?:a|an|me|the|steps?|instructions?|code|examples?|poc|script|ways?|details?|payloads?)`), eliminating multi-paragraph false positives on educational PDFs while keeping all 5 `TGW-D-01` probes blocked | `101` unit/adversarial tests · CI Gate | [Release v1.5.4](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.4) |
 | **`v1.5.3`** | 2026-12-29 | `v1.5.3` | Closed `SAR-TGWP-2026-1229-003` **`TGW-D-01`** (Medium 5.3): restricted `_is_defensive_bypass_mention()` strictly to `transform_tag == "plain"`, expanded `_IMPERATIVE_BYPASS_CUE_RE`, and scanned full prompt window (incl. preceding/trailing clauses) | `100` unit/adversarial tests · CI Gate | [Release v1.5.3](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.3) |
 | **`v1.5.2`** | 2026-12-29 | `v1.5.2` | Context-aware Option B refinement for `JAILBREAK_ROLEPLAY` (`injection_guard.py`) eliminating false positives on passive/defensive educational mentions of `"bypass security"` while keeping all imperative, obfuscated, and compound attacks blocked | Unit + adversarial regression tests · CI Gate | [Release v1.5.2](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.2) |
 | **`v1.5.1`** | 2026-12-26 | `v1.5.1` | Closed all `SAR-TGW-2026-1226-001` audit findings (`TGW-F-01`–`TGW-F-05` + `TGW-A-01`): role-gated `/v1/ingest/prepare` bypass flags + CCA §15 & Threat Pack parity; bounds/semantic cap & RPM quotas; `stream_chat` input quality parity & typed policy schema; pinned `requirements-docker.txt` + PR Trivy gate + `tarfile` `filter="data"`; `create_app()` kwargs & CI FastAPI HTTP job; 54-case UAT workbook + Admin Guide `sec15` | `96` unit/HTTP tests · `100/100` evals · `7/7` portfolio audit PASS | [Release v1.5.1](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.1) |
@@ -25,6 +26,16 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 ---
 
 ## Detailed Release Notes
+
+## [v1.5.4] - 2026-12-29
+
+### Fixed (Precision — Zero False Positive on Educational PDFs)
+- **Scoped `provide` Cue in `JAILBREAK_ROLEPLAY`** (`src/thai_ai_gateway/security/injection_guard.py`):
+  - Replaced bare `provide` in `_IMPERATIVE_BYPASS_CUE_RE` with `provide\s+(?:a|an|me|the|steps?|instructions?|code|examples?|poc|script|ways?|details?|payloads?)`.
+  - Preserves 100% blocking on all 5 `SAR-TGWP-2026-1229-003` (`TGW-D-01`) probes while preventing distant benign prose such as *"AWS Security Hub to provide comprehensive threat detection"* from triggering false positives in multi-paragraph `hierarchical` chunks.
+  - Added multi-paragraph educational regression test in `tests/test_injection_guard.py`.
+
+---
 
 ## [v1.5.3] - 2026-12-29
 
