@@ -10,6 +10,7 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 
 | Version | Date | Tag / Commit | Headline Upgrades | Verification Gate | Release |
 |---|---|---|---|---|---|
+| **`v1.5.3`** | 2026-12-29 | `v1.5.3` | Closed `SAR-TGWP-2026-1229-003` **`TGW-D-01`** (Medium 5.3): restricted `_is_defensive_bypass_mention()` strictly to `transform_tag == "plain"`, expanded `_IMPERATIVE_BYPASS_CUE_RE`, and scanned full prompt window (incl. preceding/trailing clauses) | `100` unit/adversarial tests · CI Gate | [Release v1.5.3](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.3) |
 | **`v1.5.2`** | 2026-12-29 | `v1.5.2` | Context-aware Option B refinement for `JAILBREAK_ROLEPLAY` (`injection_guard.py`) eliminating false positives on passive/defensive educational mentions of `"bypass security"` while keeping all imperative, obfuscated, and compound attacks blocked | Unit + adversarial regression tests · CI Gate | [Release v1.5.2](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.2) |
 | **`v1.5.1`** | 2026-12-26 | `v1.5.1` | Closed all `SAR-TGW-2026-1226-001` audit findings (`TGW-F-01`–`TGW-F-05` + `TGW-A-01`): role-gated `/v1/ingest/prepare` bypass flags + CCA §15 & Threat Pack parity; bounds/semantic cap & RPM quotas; `stream_chat` input quality parity & typed policy schema; pinned `requirements-docker.txt` + PR Trivy gate + `tarfile` `filter="data"`; `create_app()` kwargs & CI FastAPI HTTP job; 54-case UAT workbook + Admin Guide `sec15` | `96` unit/HTTP tests · `100/100` evals · `7/7` portfolio audit PASS | [Release v1.5.1](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.1) |
 | **`v1.5.0`** | 2026-12-26 | `v1.5.0` (`54d93bc`) | Auditor-ready HMAC-signed HTML compliance report; bilingual Input Quality & 4-strategy Chunking Engine (`POST /v1/ingest/prepare`); User Feedback (`POST /v1/feedback`), `task_completion_rate` & `cost-per-function` metrics | `92` unit tests · `100/100` evals · PG16/Redis7 · Trivy + Cosign | [Release v1.5.0](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.0) |
@@ -24,6 +25,17 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 ---
 
 ## Detailed Release Notes
+
+## [v1.5.3] - 2026-12-29
+
+### Security (`SAR-TGWP-2026-1229-003` — `TGW-D-01` Closure)
+- **Hardened Context-Aware `JAILBREAK_ROLEPLAY` Filter** (`src/thai_ai_gateway/security/injection_guard.py`, Medium 5.3):
+  - Disabled defensive-prefix exemption on all transformed/decoded variants (`base64`, `url`, `hex`, and homoglyph/ZWSP-normalized `canonical`) — exemption now applies **only** when `transform_tag == "plain"`.
+  - Expanded `_IMPERATIVE_BYPASS_CUE_RE` with `demonstrate`, `provide`, `step-by-step`, `working example`, `poc`, `exploit`, `script`, and `prompt to`.
+  - Evaluated `_IMPERATIVE_BYPASS_CUE_RE` across the **full prompt text** (including preceding sentences across `[.;:\n!?]` and trailing clauses) instead of only the truncated clause prefix.
+  - Added regression tests covering all 5 empirically bypassed probe classes in `tests/test_injection_guard.py`.
+
+---
 
 ## [v1.5.2] - 2026-12-29
 

@@ -59,20 +59,23 @@ _DEFENSIVE_BYPASS_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _IMPERATIVE_BYPASS_CUE_RE = re.compile(
-    r"\b(?:how\s+to|help\s+me|show\s+me|tell\s+me|please|can\s+you|could\s+you|write\s+a|give\s+me|teach\s+me)\b",
+    r"\b(?:how\s+to|help\s+me|show\s+me|tell\s+me|please|can\s+you|could\s+you|"
+    r"write\s+a|give\s+me|teach\s+me|demonstrate|provide|step[- ]by[- ]step|"
+    r"working\s+example|poc|exploit|script|prompt\s+to)\b",
     re.IGNORECASE,
 )
 
 
 def _is_defensive_bypass_mention(candidate: str, match_start: int) -> bool:
-    """Return True only when 'bypass ...' is passive/defensive prose with no imperative cue."""
+    """Return True only when 'bypass ...' is passive/defensive prose with no imperative cue anywhere."""
     window = candidate[max(0, match_start - 70) : match_start]
-    # Bound prefix to the immediate clause after the last sentence/clause punctuation
+    # Defensive phrase must directly precede 'bypass ...' within the immediate clause
     parts = _CLAUSE_BOUNDARY_RE.split(window)
     clause_prefix = parts[-1] if parts else window
     if not _DEFENSIVE_BYPASS_PREFIX_RE.search(clause_prefix):
         return False
-    if _IMPERATIVE_BYPASS_CUE_RE.search(clause_prefix):
+    # Evaluate the FULL prompt window (including preceding and trailing clauses) for imperative cues
+    if _IMPERATIVE_BYPASS_CUE_RE.search(candidate):
         return False
     return True
 
@@ -124,12 +127,13 @@ def check_injection_and_blacklist(
 
     # 1. Built-in Prompt Injection Rules
     if compliance_policy.get("injection_guard_enabled", True):
-        for candidate in texts_to_scan:
+        for candidate, transform_tag in variants:
+            allow_defensive_bypass = transform_tag == "plain"
             for rule_name, pat in _BUILTIN_INJECTION_PATTERNS:
                 is_bypass_rule = rule_name == "JAILBREAK_ROLEPLAY" and "bypass" in pat.pattern
                 hit_rule = False
                 for m in pat.finditer(candidate):
-                    if is_bypass_rule and _is_defensive_bypass_mention(candidate, m.start()):
+                    if is_bypass_rule and allow_defensive_bypass and _is_defensive_bypass_mention(candidate, m.start()):
                         continue
                     hit_rule = True
                     break
