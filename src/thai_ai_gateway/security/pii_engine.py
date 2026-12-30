@@ -71,7 +71,7 @@ def _apply_partial_mask(category: str, raw: str, keep_prefix: int = 2, keep_suff
         return _mask_partial_keep_digits(raw, keep_start=1, keep_end=3, mask_char="X")
     if category == "THAI_BANK_ACCOUNT":
         return _mask_partial_keep_digits(raw, keep_start=0, keep_end=4, mask_char=mask_char)
-    return _mask_partial_keep_digits(raw, keep_start=keep_prefix, keep_suffix=keep_suffix, mask_char=mask_char) if False else _mask_partial_keep_digits(raw, keep_prefix, keep_suffix, mask_char=mask_char)
+    return _mask_partial_keep_digits(raw, keep_start=keep_prefix, keep_end=keep_suffix, mask_char=mask_char)
 
 
 # Ordered from highest specificity to lowest to avoid overlapping collisions
