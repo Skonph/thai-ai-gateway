@@ -439,15 +439,69 @@ class PostgresGatewayStore:
             r = cur.fetchone()
             return str(r["record_hash"]) if r else "GENESIS"
 
-    def insert_model_value_telemetry(self, record: Dict[str, Any]) -> Dict[str, Any]:
-        row = dict(record)
-        row.setdefault("record_id", f"mv-{uuid.uuid4().hex[:12]}")
-        now_dt = datetime.now(timezone.utc)
-        row.setdefault("timestamp_utc", now_dt.isoformat())
-        row.setdefault("date_utc", now_dt.strftime("%Y-%m-%d"))
-        row.setdefault("event_id", "")
-        row.setdefault("function_name", "general_chat")
-        row.setdefault("user_id", "")
+    def insert_model_value_telemetry(
+        self,
+        *,
+        ou_id: str,
+        model: str,
+        provider: str,
+        tier: str,
+        task_complexity: str,
+        quality_score: float,
+        groundedness_score: float,
+        first_pass_ok: bool,
+        repaired: bool,
+        succeeded: bool,
+        latency_ms: float,
+        prompt_tokens: int,
+        completion_tokens: int,
+        effective_cost_usd: float,
+        baseline_model: str,
+        baseline_cost_usd: float,
+        routing_savings_usd: float,
+        optimizer_savings_usd: float = 0.0,
+        routing_objective: str = "balanced_value",
+        event_id: str = "",
+        function_name: str = "general_chat",
+        user_id: str = "",
+        timestamp_utc: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        ts_dt = (
+            datetime.fromisoformat(timestamp_utc.replace("Z", "+00:00"))
+            if timestamp_utc
+            else datetime.now(timezone.utc)
+        )
+        if ts_dt.tzinfo is None:
+            ts_dt = ts_dt.replace(tzinfo=timezone.utc)
+        ts_iso = ts_dt.astimezone(timezone.utc).isoformat()
+        row: Dict[str, Any] = {
+            "record_id": f"mvt_{uuid.uuid4().hex[:14]}",
+            "timestamp_utc": ts_iso,
+            "date_utc": ts_dt.astimezone(timezone.utc).strftime("%Y-%m-%d"),
+            "ou_id": ou_id,
+            "model": model,
+            "provider": provider,
+            "tier": tier,
+            "task_complexity": task_complexity,
+            "quality_score": float(quality_score),
+            "groundedness_score": float(groundedness_score),
+            "first_pass_ok": bool(first_pass_ok),
+            "repaired": bool(repaired),
+            "succeeded": bool(succeeded),
+            "latency_ms": float(latency_ms),
+            "prompt_tokens": int(prompt_tokens),
+            "completion_tokens": int(completion_tokens),
+            "effective_cost_usd": float(effective_cost_usd),
+            "optimizer_savings_usd": float(optimizer_savings_usd),
+            "baseline_model": baseline_model,
+            "baseline_cost_usd": float(baseline_cost_usd),
+            "routing_savings_usd": float(routing_savings_usd),
+            "routing_savings_thb": round(float(routing_savings_usd) * 34.5, 6),
+            "routing_objective": routing_objective,
+            "event_id": str(event_id),
+            "function_name": str(function_name),
+            "user_id": str(user_id),
+        }
         with self._lock:
             try:
                 with self._conn.cursor() as cur:

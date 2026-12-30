@@ -30,7 +30,15 @@ ml = [
 dev = [
     "pytest>=8.0",
     "ruff>=0.6.0",
+    "hypothesis>=6.100.0",
+    "mypy>=1.11.0",
 ]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true
 
 [tool.setuptools.packages.find]
 where = ["src"]

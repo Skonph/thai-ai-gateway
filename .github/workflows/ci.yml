@@ -178,3 +178,31 @@ jobs:
           GATEWAY_DATABASE_URL: postgresql://tgw:tgw_ci_password@127.0.0.1:5432/thai_ai_gateway_ci
           GATEWAY_REDIS_URL: redis://127.0.0.1:6379/0
         run: PYTHONPATH=src python3 -m unittest tests/test_distributed_state.py -v
+
+  static-type-and-fuzz:
+    name: Static Type Check (mypy) & Property-Based Fuzzing (hypothesis)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pinned dev tools (mypy + hypothesis)
+        run: python3 -m pip install mypy==1.14.1 hypothesis==6.124.0
+
+      - name: Run mypy on typed security contracts & store protocol
+        run: |
+          mypy \
+            src/thai_ai_gateway/security/entity_aliasing.py \
+            src/thai_ai_gateway/security/privacy_egress.py \
+            src/thai_ai_gateway/security/stream_guard.py \
+            src/thai_ai_gateway/storage/protocol.py
+
+      - name: Run property-based fuzz & architectural invariant suite
+        run: PYTHONPATH=src python3 -m unittest tests/test_security_fuzz_and_invariants.py -v

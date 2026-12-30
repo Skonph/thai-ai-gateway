@@ -74,7 +74,33 @@ class GatewayStoreProtocol(Protocol):
     def insert_usage(self, row: Dict[str, Any]) -> None: ...
     def list_traffic_logs(self, limit: int = 100, asc: bool = False) -> List[Dict[str, Any]]: ...
     def insert_traffic_log(self, entry: Dict[str, Any]) -> None: ...
-    def insert_model_value_telemetry(self, record: Dict[str, Any]) -> Dict[str, Any]: ...
+    def insert_model_value_telemetry(
+        self,
+        *,
+        ou_id: str,
+        model: str,
+        provider: str,
+        tier: str,
+        task_complexity: str,
+        quality_score: float,
+        groundedness_score: float,
+        first_pass_ok: bool,
+        repaired: bool,
+        succeeded: bool,
+        latency_ms: float,
+        prompt_tokens: int,
+        completion_tokens: int,
+        effective_cost_usd: float,
+        baseline_model: str,
+        baseline_cost_usd: float,
+        routing_savings_usd: float,
+        optimizer_savings_usd: float = 0.0,
+        routing_objective: str = "balanced_value",
+        event_id: str = "",
+        function_name: str = "general_chat",
+        user_id: str = "",
+        timestamp_utc: Optional[str] = None,
+    ) -> Dict[str, Any]: ...
     def query_model_value_telemetry(
         self,
         since_utc: Optional[str] = None,
