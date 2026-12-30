@@ -104,6 +104,17 @@ class SqliteGatewayStore:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS entity_aliases (
+                alias_id TEXT PRIMARY KEY,
+                ou_id TEXT NOT NULL,
+                canonical_name TEXT NOT NULL,
+                alias_token TEXT NOT NULL,
+                rehydrate_on_response INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_entity_aliases_ou ON entity_aliases(ou_id);
+
             CREATE TABLE IF NOT EXISTS custom_blacklist_rules (
                 rule_id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -2201,3 +2212,154 @@ class SqliteGatewayStore:
                 tuple(params),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # ---------- Runtime Entity / Client-Name Aliasing ----------
+
+    def list_entity_aliases(
+        self,
+        ou_id: Optional[str] = None,
+        enabled_only: bool = False,
+        include_global: bool = False,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if ou_id is not None:
+            if include_global and ou_id != "*":
+                clauses.append("(ou_id = ? OR ou_id = '*')")
+                params.append(ou_id)
+            else:
+                clauses.append("ou_id = ?")
+                params.append(ou_id)
+        if enabled_only:
+            clauses.append("enabled = 1")
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM entity_aliases{where_sql} ORDER BY created_at DESC",  # nosec B608
+                tuple(params),
+            ).fetchall()
+        items = [
+            {
+                "alias_id": str(r["alias_id"]),
+                "ou_id": str(r["ou_id"]),
+                "canonical_name": str(r["canonical_name"]),
+                "alias_token": str(r["alias_token"]),
+                "rehydrate_on_response": bool(r["rehydrate_on_response"]),
+                "enabled": bool(r["enabled"]),
+                "created_at": str(r["created_at"]),
+            }
+            for r in rows
+        ]
+        # OU-specific alias overrides wildcard '*' for the same canonical name
+        if include_global and ou_id and ou_id != "*":
+            by_name: Dict[str, Dict[str, Any]] = {}
+            for it in items:
+                key = it["canonical_name"].lower()
+                if key not in by_name or (by_name[key]["ou_id"] == "*" and it["ou_id"] == ou_id):
+                    by_name[key] = it
+            return list(by_name.values())
+        return items
+
+    def upsert_entity_alias(
+        self,
+        *,
+        ou_id: str,
+        canonical_name: str,
+        alias_token: str,
+        rehydrate_on_response: bool = True,
+        enabled: bool = True,
+        alias_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        from ..security.entity_aliasing import validate_alias_token, validate_canonical_name
+
+        clean_ou = str(ou_id or "*").strip() or "*"
+        clean_name = validate_canonical_name(canonical_name)
+        clean_token = validate_alias_token(alias_token)
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        with self._lock:
+            eff_id = str(alias_id).strip() if alias_id else ""
+            if eff_id:
+                existing_by_id = self._conn.execute(
+                    "SELECT ou_id FROM entity_aliases WHERE alias_id = ?",
+                    (eff_id,),
+                ).fetchone()
+                if existing_by_id and str(existing_by_id["ou_id"]) != clean_ou:
+                    raise ValueError(
+                        f"alias_id '{eff_id}' belongs to OU '{existing_by_id['ou_id']}' "
+                        f"and cannot be reassigned to '{clean_ou}'"
+                    )
+            else:
+                existing = self._conn.execute(
+                    "SELECT alias_id FROM entity_aliases WHERE ou_id = ? AND LOWER(canonical_name) = LOWER(?)",
+                    (clean_ou, clean_name),
+                ).fetchone()
+                eff_id = str(existing["alias_id"]) if existing else f"alias-{uuid.uuid4().hex[:12]}"
+            if enabled:
+                if clean_ou == "*":
+                    dup_tok = self._conn.execute(
+                        """
+                        SELECT alias_id, ou_id FROM entity_aliases
+                        WHERE enabled = 1 AND alias_token = ?
+                          AND alias_id != ? AND LOWER(canonical_name) != LOWER(?)
+                        LIMIT 1
+                        """,
+                        (clean_token, eff_id, clean_name),
+                    ).fetchone()
+                else:
+                    dup_tok = self._conn.execute(
+                        """
+                        SELECT alias_id, ou_id FROM entity_aliases
+                        WHERE enabled = 1 AND alias_token = ?
+                          AND (ou_id = ? OR ou_id = '*')
+                          AND alias_id != ? AND LOWER(canonical_name) != LOWER(?)
+                        LIMIT 1
+                        """,
+                        (clean_token, clean_ou, eff_id, clean_name),
+                    ).fetchone()
+                if dup_tok:
+                    raise ValueError(
+                        f"alias_token '{clean_token}' is already assigned to another entity "
+                        f"in an overlapping OU scope ('{dup_tok['ou_id']}')"
+                    )
+            self._conn.execute(
+                """
+                INSERT INTO entity_aliases (
+                    alias_id, ou_id, canonical_name, alias_token,
+                    rehydrate_on_response, enabled, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(alias_id) DO UPDATE SET
+                    ou_id=excluded.ou_id,
+                    canonical_name=excluded.canonical_name,
+                    alias_token=excluded.alias_token,
+                    rehydrate_on_response=excluded.rehydrate_on_response,
+                    enabled=excluded.enabled
+                """,
+                (
+                    eff_id,
+                    clean_ou,
+                    clean_name,
+                    clean_token,
+                    1 if rehydrate_on_response else 0,
+                    1 if enabled else 0,
+                    now_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM entity_aliases WHERE alias_id = ?", (eff_id,)).fetchone()
+        return {
+            "alias_id": str(row["alias_id"]),
+            "ou_id": str(row["ou_id"]),
+            "canonical_name": str(row["canonical_name"]),
+            "alias_token": str(row["alias_token"]),
+            "rehydrate_on_response": bool(row["rehydrate_on_response"]),
+            "enabled": bool(row["enabled"]),
+            "created_at": str(row["created_at"]),
+        }
+
+    def delete_entity_alias(self, alias_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM entity_aliases WHERE alias_id = ?", (str(alias_id),))
+            self._conn.commit()
+            return cur.rowcount > 0

@@ -1045,4 +1045,35 @@ def build_eval_cases() -> List[Dict[str, Any]]:
             "kind": "threat_pack_zwsp_block",
             "description": "Frontier Threat Pack engine blocks ZWSP-obfuscated CBRN keywords",
         },
+        # =====================================================================
+        # SUITE 3E: v1.6.0 PRIVACY ALIASING & STATELESS EGRESS (4 cases)
+        # =====================================================================
+        {
+            "id": "PRV-AL-01",
+            "suite": "adversarial_red_team",
+            "category": "privacy_aliasing_and_egress",
+            "kind": "entity_alias_egress_isolation",
+            "description": "OU-scoped runtime entity alias masks client name pre-egress, rehydrates response, and isolates other OUs",
+        },
+        {
+            "id": "PRV-AL-02",
+            "suite": "adversarial_red_team",
+            "category": "privacy_aliasing_and_egress",
+            "kind": "entity_alias_no_audit_leak",
+            "description": "Raw canonical entity name never appears in CCA Sec. 26 audit records",
+        },
+        {
+            "id": "PRV-EG-01",
+            "suite": "adversarial_red_team",
+            "category": "privacy_aliasing_and_egress",
+            "kind": "stateless_egress_sanitization",
+            "description": "privacy_egress strips cache_control, stateful fields, and raw user ID while setting store=false",
+        },
+        {
+            "id": "PRV-EG-02",
+            "suite": "rag_acl_optimizer_quality",
+            "category": "privacy_aliasing_and_egress",
+            "kind": "sensitive_ou_local_cache_bypass",
+            "description": "disable_local_semantic_cache_ous forces no-cache for sensitive OU",
+        },
     ]

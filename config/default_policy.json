@@ -314,5 +314,11 @@
     "collapse_repeated_noise": true,
     "clean_rag_chunks": true,
     "min_signal_chars": 2
+  },
+  "privacy_egress": {
+    "disable_provider_prompt_caching": false,
+    "force_stateless_egress": false,
+    "strip_upstream_user_id": true,
+    "disable_local_semantic_cache_ous": []
   }
 }

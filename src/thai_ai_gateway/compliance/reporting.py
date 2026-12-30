@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, List, Optional
 import uuid
 
 from .. import __version__
+from ..security.privacy_egress import resolve_effective_privacy_egress
 
 SUPPORTED_FRAMEWORKS = (
     "ALL",
@@ -467,6 +468,7 @@ class ComplianceReportGenerator:
                 "by_remediation_action": dict(by_rem_action),
             },
             "policy_snapshot": policy_snapshot,
+            "privacy_egress_posture": resolve_effective_privacy_egress(self.store.get_policy("privacy_egress")),
             "takedown_inventory": takedowns[:100],
             "mcp_hitl_inventory": [
                 {
@@ -1098,6 +1100,7 @@ class ComplianceReportGenerator:
             + (f" | User=`{scope['user_id']}`" if scope.get("user_id") else ""),
             f"- **CCA Sec. 26 Chain Integrity:** `{chain.get('valid')}` (`{chain.get('checked_records', 0)}` records verified, head=`{str(chain.get('head_hash') or '')[:16]}...`)",
             f"- **Canonical Evidence SHA-256:** `{att.get('evidence_sha256')}`",
+            f"- **Privacy Egress Posture:** caching_disabled=`{(report.get('privacy_egress_posture') or {}).get('disable_provider_prompt_caching', False)}`, stateless=`{(report.get('privacy_egress_posture') or {}).get('force_stateless_egress', False)}`, strip_user_id=`{(report.get('privacy_egress_posture') or {}).get('strip_upstream_user_id', True)}`",
             "",
             "## Executive Summary Metrics",
             "",
@@ -1394,6 +1397,12 @@ class ComplianceReportGenerator:
   {remediation_trunc}
 
   <h2>4. Redacted CCA Sec. 26 Audit Evidence Ledger</h2>
+  <p style="font-size:11px;color:#475569;margin:0 0 8px 0;">
+    <strong>Privacy Egress Posture:</strong>
+    provider_caching_disabled=<code>{e(str((report.get('privacy_egress_posture') or {}).get('disable_provider_prompt_caching', False)))}</code> ·
+    stateless_egress=<code>{e(str((report.get('privacy_egress_posture') or {}).get('force_stateless_egress', False)))}</code> ·
+    strip_upstream_user_id=<code>{e(str((report.get('privacy_egress_posture') or {}).get('strip_upstream_user_id', True)))}</code>
+  </p>
   <table>
     <thead><tr><th>Seq</th><th>Event ID</th><th>Timestamp (ICT)</th><th>User</th><th>Action</th><th>Statutes</th><th>Legal Hold</th><th>Record Hash</th></tr></thead>
     <tbody>{evidence_rows}</tbody>

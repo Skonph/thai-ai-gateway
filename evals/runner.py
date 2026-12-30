@@ -1183,6 +1183,97 @@ def run_evaluation_suite(
                 passed = tp.blocked
                 detail = f"blocked={tp.blocked}"
 
+            elif kind == "entity_alias_egress_isolation":
+                prv_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                prv_calls: List[Dict[str, Any]] = []
+                def _prv_inv(msgs, sys_p, mdl, tr):
+                    last_u = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
+                    prv_calls.append({"messages": msgs, "system_prompt": sys_p})
+                    return ProviderResult(answer=f"Echo: {last_u}", provider="EvalMock", model=mdl, tier=tr, residency="ap-southeast-7", prompt_tokens=10, completion_tokens=8, is_live=True)
+                prv_pipe = GatewayPipeline(store=prv_store, provider_invoker=_prv_inv)
+                prv_alice = prv_pipe.broker.issue_virtual_key("alice@corp.th", label="Eval Prv Alice")["virtual_key"]
+                prv_store.upsert_entity_alias(
+                    ou_id="ou-engineering",
+                    canonical_name="EvalPrivateClient99",
+                    alias_token="[CLIENT_EV01]",
+                    rehydrate_on_response=True,
+                )
+                r_bob = prv_pipe.process_chat(
+                    authorization_header=f"Bearer {bob_key}",
+                    messages=[{"role": "user", "content": "Review roadmap for EvalPrivateClient99."}],
+                )
+                bob_sent = json.dumps(prv_calls[0], ensure_ascii=False)
+                bob_ans = r_bob["choices"][0]["message"]["content"]
+                prv_pipe.process_chat(
+                    authorization_header=f"Bearer {prv_alice}",
+                    messages=[{"role": "user", "content": "Review roadmap for EvalPrivateClient99."}],
+                )
+                alice_sent = json.dumps(prv_calls[-1], ensure_ascii=False)
+                audit_blob = json.dumps(prv_store.query_traffic_logs(limit=50), ensure_ascii=False)
+                passed = (
+                    "EvalPrivateClient99" not in bob_sent
+                    and "[CLIENT_EV01]" in bob_sent
+                    and "EvalPrivateClient99" in bob_ans
+                    and "EvalPrivateClient99" in alice_sent
+                    and "EvalPrivateClient99" not in audit_blob
+                )
+                prv_store.close()
+                detail = f"bob_masked={('EvalPrivateClient99' not in bob_sent)},rehydrated={('EvalPrivateClient99' in bob_ans)},ou_isolated={('EvalPrivateClient99' in alice_sent)},audit_clean={('EvalPrivateClient99' not in audit_blob)}"
+
+            elif kind == "entity_alias_no_audit_leak":
+                audit_blob = json.dumps(store.query_traffic_logs(limit=200), ensure_ascii=False)
+                passed = "EvalPrivateClient99" not in audit_blob
+                detail = f"leaked_in_audit={not passed}"
+
+            elif kind == "stateless_egress_sanitization":
+                from thai_ai_gateway.routing.providers import build_openai_outbound_payload
+
+                clean = build_openai_outbound_payload(
+                    model="gpt-4o-mini",
+                    messages=[{"role": "user", "content": [{"type": "text", "text": "ping", "cache_control": {"type": "ephemeral"}}]}],
+                    extra={"thread_id": "t1", "previous_response_id": "r1", "user": "alice@corp.th", "prompt_cache_key": "k1"},
+                    privacy_egress={
+                        "disable_provider_prompt_caching": True,
+                        "force_stateless_egress": True,
+                        "strip_upstream_user_id": True,
+                    },
+                )
+                passed = (
+                    clean.get("store") is False
+                    and "thread_id" not in clean
+                    and "previous_response_id" not in clean
+                    and "user" not in clean
+                    and "prompt_cache_key" not in clean
+                    and "cache_control" not in json.dumps(clean)
+                )
+                detail = f"store={clean.get('store')},keys={sorted(clean.keys())}"
+
+            elif kind == "sensitive_ou_local_cache_bypass":
+                eg_store = SqliteGatewayStore(":memory:", seed_defaults=True)
+                eg_store.set_policy(
+                    "privacy_egress",
+                    {
+                        "disable_provider_prompt_caching": False,
+                        "force_stateless_egress": False,
+                        "strip_upstream_user_id": True,
+                        "disable_local_semantic_cache_ous": ["ou-engineering"],
+                    },
+                )
+                eg_pipe = GatewayPipeline(store=eg_store, provider_invoker=grounded_test_provider)
+                eg_pipe.process_chat(
+                    authorization_header=f"Bearer {bob_key}",
+                    messages=[{"role": "user", "content": "Stateless cache bypass check query."}],
+                    temperature=0.0,
+                )
+                r2 = eg_pipe.process_chat(
+                    authorization_header=f"Bearer {bob_key}",
+                    messages=[{"role": "user", "content": "Stateless cache bypass check query."}],
+                    temperature=0.0,
+                )
+                passed = not bool(r2["governance"]["optimization"]["cache_hit"])
+                eg_store.close()
+                detail = f"cache_hit_on_repeat={r2['governance']['optimization']['cache_hit']}"
+
         except Exception as exc:
             passed = False
             detail = f"EXCEPTION: {type(exc).__name__}: {exc}"

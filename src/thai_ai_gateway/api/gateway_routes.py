@@ -224,8 +224,16 @@ def create_gateway_router(pipeline: GatewayPipeline) -> APIRouter:
                 return content
             return "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") in ("text", None))
 
-        sys_text = _extract_text(req.system)
-        norm_msgs = [{"role": m.role, "content": _extract_text(m.content)} for m in req.messages]
+        from ..security.privacy_egress import resolve_effective_privacy_egress, strip_anthropic_cache_control
+
+        eff_privacy = resolve_effective_privacy_egress(pipeline.store.get_policy("privacy_egress"))
+        eff_system = strip_anthropic_cache_control(req.system) if eff_privacy["disable_provider_prompt_caching"] else req.system
+        eff_msgs = [
+            (strip_anthropic_cache_control(m.content) if eff_privacy["disable_provider_prompt_caching"] else m.content)
+            for m in req.messages
+        ]
+        sys_text = _extract_text(eff_system)
+        norm_msgs = [{"role": m.role, "content": _extract_text(c)} for m, c in zip(req.messages, eff_msgs)]
         try:
             if req.stream:
                 msg_id = f"msg_{uuid.uuid4().hex[:16]}"

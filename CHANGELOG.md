@@ -10,6 +10,7 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 
 | Version | Date | Tag / Commit | Headline Upgrades | Verification Gate | Release |
 |---|---|---|---|---|---|
+| **`v1.6.0`** | 2026-12-30 | `v1.6.0` | **Reversible Runtime Entity / Client-Name Aliasing** (OU-scoped `entity_aliases` table in SQLite/Postgres, never in Git rule packs; ReDoS-safe single-pass alternation regex, Thai-adjacent ASCII lookaround boundaries, OU-immutable `alias_id`, unique `(ou_id, alias_token)`, split-token-safe SSE rehydration, metadata-only SHA-256 audit) + **`privacy_egress` Stateless Egress Policy** (`disable_provider_prompt_caching`, `force_stateless_egress`, `strip_upstream_user_id`, normalized `disable_local_semantic_cache_ous`, `GATEWAY_STRICT_STATELESS_EGRESS=true` override, caller-scoped `governance.privacy_egress`, Bedrock/Anthropic/OpenAI payload hygiene & compliance dossier posture); closed all 5 **`SAR-TGW-2026-1230-001`** findings (`TGW-160-01`–`TGW-160-05`) | `116` unit/HTTP tests · `104/104` evals · `SAR-TGW-2026-1230-001 PASS` | [Release v1.6.0](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.6.0) |
 | **`v1.5.6`** | 2026-12-29 | `v1.5.6` | Fold PDF typographic ligatures (`ﬀ`/`ﬁ`/`ﬂ`/`ﬃ`/`ﬄ`) when verifying the raw bypass clause under ligature-safe `canonical` exemption (fixes `'ﬁnancial'` inside the same clause as `'bypass security'`); homoglyphs/ZWSP/encoded remain 100% blocked | `102` unit/adversarial tests · CI Gate | [Release v1.5.6](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.6) |
 | **`v1.5.5`** | 2026-12-29 | `v1.5.5` | Ligature-safe `canonical` check in `injection_guard.py`: allows defensive bypass exemption on harmless PDF ligature (`ﬁ`/`ﬂ`) docs ONLY when zero homoglyphs/ZWSP exist and the matched clause appears verbatim in raw text (`base64`/`url`/`hex`/obfuscated stay 100% blocked) | `102` unit/adversarial tests · CI Gate | [Release v1.5.5](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.5) |
 | **`v1.5.4`** | 2026-12-29 | `v1.5.4` | Narrowed bare `provide` in `_IMPERATIVE_BYPASS_CUE_RE` to actionable objects (`provide (?:a|an|me|the|steps?|instructions?|code|examples?|poc|script|ways?|details?|payloads?)`), eliminating multi-paragraph false positives on educational PDFs while keeping all 5 `TGW-D-01` probes blocked | `101` unit/adversarial tests · CI Gate | [Release v1.5.4](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.4) |
@@ -28,6 +29,27 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 ---
 
 ## Detailed Release Notes
+
+## [v1.6.0] - 2026-12-30
+
+### Added — Privacy & Tenant Isolation (Zero New Required Dependencies)
+- **Reversible Runtime Entity / Client-Name Aliasing** (`src/thai_ai_gateway/security/entity_aliasing.py`):
+  - Stored strictly in runtime storage (`entity_aliases` table across `GatewayStoreProtocol`, `SqliteGatewayStore`, and `PostgresGatewayStore`) — **never** in Git-tracked `config/rule_packs/` or `policy-v*` bundles.
+  - Scoped by `ou_id` (plus optional `"*"` global wildcard, with OU-specific overrides taking precedence).
+  - Enforces ReDoS-safe literal escaping (`re.escape`), longest-first matching, ASCII-only `\b` word boundaries (preserving Thai text), and strict `alias_token` format (`^\[[A-Z0-9_-]{3,32}\]$`).
+  - Integrated into `GatewayPipeline` pre-egress across messages, system prompts, and RAG chunks before upstream dispatch, semantic caching, or audit logging; automatically bypasses local semantic cache whenever an alias is applied; rehydrates `alias_token` back to `canonical_name` for authenticated callers when `rehydrate_on_response=True` across sync `process_chat`, async `aprocess_chat`, and SSE streaming via `SafetyLookaheadStreamer` (expanded lookahead overlap prevents split-token leaks while keeping `_full_sanitized` aliased).
+  - Exposes `governance.aliases_applied_count` without leaking `canonical_name`.
+  - Admin API: `GET /v1/admin/policy/aliases` (`?ou_id=...`), `POST /v1/admin/policy/aliases`, `DELETE /v1/admin/policy/aliases/{alias_id}`, logging metadata-only events (`ADMIN_ALIAS_UPSERT`, `ADMIN_ALIAS_DELETE`) to the CCA Sec. 26 SHA-256 chain.
+- **`privacy_egress` Stateless Egress Policy** (`src/thai_ai_gateway/security/privacy_egress.py`, `config/default_policy.json`):
+  - Adds `privacy_egress` policy (`GET/PUT /v1/admin/policy/privacy-egress`) with env override `GATEWAY_STRICT_STATELESS_EGRESS=true`.
+  - `disable_provider_prompt_caching` (default `false`): suppresses AWS Bedrock `{"cachePoint": {"type": "default"}}`, recursively strips Anthropic `cache_control` blocks on `/v1/messages`, and strips OpenAI/OpenRouter prompt-cache hints.
+  - `force_stateless_egress` (default `false`): injects `"store": false` into OpenAI-compatible outbound payloads (`build_openai_outbound_payload` / `sanitize_outbound_payload`) and strips stateful fields (`thread_id`, `previous_response_id`, `assistant_id`, `conversation_id`).
+  - `strip_upstream_user_id` (default `true`): strips raw `user` and `user_id` fields before upstream dispatch.
+  - `disable_local_semantic_cache_ous`: forces `effective_cache_control = "no-cache"` for listed OUs (or `"*"`).
+  - Exposes active `privacy_egress` posture in `governance.privacy_egress` and compliance evidence dossiers (`compliance/reporting.py` JSON, Markdown, and HTML).
+  - Also propagates `privacy_egress` into `_attempt_repair()` retries inside `GatewayPipeline.process_chat()`.
+
+---
 
 ## [v1.5.6] - 2026-12-29
 

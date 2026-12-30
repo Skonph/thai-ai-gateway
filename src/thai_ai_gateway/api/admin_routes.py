@@ -14,6 +14,8 @@ from ..compliance.reporting import ComplianceReportGenerator
 from ..finops.value_engine import VALID_OPTIMIZATION_OBJECTIVES
 from ..pipeline import GatewayPipeline
 from ..quality.prompt_templates import render_prompt_template
+from ..security.entity_aliasing import validate_alias_token, validate_canonical_name
+from ..security.privacy_egress import resolve_effective_privacy_egress
 from ..security.threat_pack_engine import ThreatPackError, VALID_PACK_MODES
 
 
@@ -34,6 +36,26 @@ class InputQualityPolicyIn(BaseModel):
     collapse_repeated_noise: bool = True
     clean_rag_chunks: bool = True
     min_signal_chars: int = Field(default=2, ge=1, le=200)
+
+
+class EntityAliasIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ou_id: str = Field(default="*", min_length=1, max_length=128)
+    canonical_name: str = Field(..., min_length=1, max_length=160)
+    alias_token: str = Field(..., min_length=5, max_length=34)
+    rehydrate_on_response: bool = True
+    enabled: bool = True
+    alias_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class PrivacyEgressPolicyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    disable_provider_prompt_caching: bool = False
+    force_stateless_egress: bool = False
+    strip_upstream_user_id: bool = True
+    disable_local_semantic_cache_ous: List[str] = Field(default_factory=list)
 
 
 class CustomPiiRuleIn(BaseModel):
@@ -714,5 +736,108 @@ def create_admin_router(pipeline: GatewayPipeline) -> APIRouter:
     @router.put("/policy/input-quality")
     def update_input_quality_policy(body: InputQualityPolicyIn) -> Dict[str, Any]:
         return pipeline.store.set_policy("input_quality_policy", body.model_dump())
+
+    # --- Runtime Entity / Client-Name Aliasing (never in Git rule packs) ---
+    @router.get("/policy/aliases")
+    def list_entity_aliases(ou_id: Optional[str] = None) -> Dict[str, Any]:
+        items = pipeline.store.list_entity_aliases(ou_id=ou_id, enabled_only=False, include_global=False)
+        return {"aliases": items, "count": len(items)}
+
+    @router.post("/policy/aliases")
+    def upsert_entity_alias(body: EntityAliasIn) -> Dict[str, Any]:
+        try:
+            validate_canonical_name(body.canonical_name)
+            validate_alias_token(body.alias_token)
+            saved = pipeline.store.upsert_entity_alias(
+                ou_id=body.ou_id,
+                canonical_name=body.canonical_name,
+                alias_token=body.alias_token,
+                rehydrate_on_response=body.rehydrate_on_response,
+                enabled=body.enabled,
+                alias_id=body.alias_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        # Log metadata ONLY — never log raw canonical_name in plaintext
+        pipeline.audit.log_event(
+            user_id="admin",
+            ou_id=saved["ou_id"],
+            key_prefix="admin",
+            source_ip="admin-control-plane",
+            endpoint="/v1/admin/policy/aliases",
+            action="ADMIN_ALIAS_UPSERT",
+            statutes=["THAI_PDPA_PII_POLICY"],
+            pii_summary=[],
+            provider="Control Plane",
+            model="entity-aliasing",
+            prompt_tokens=0,
+            completion_tokens=0,
+            cost_usd=0.0,
+            latency_ms=0.0,
+            metadata={
+                "alias_id": saved["alias_id"],
+                "ou_id": saved["ou_id"],
+                "alias_token": saved["alias_token"],
+                "rehydrate_on_response": saved["rehydrate_on_response"],
+                "enabled": saved["enabled"],
+            },
+        )
+        return saved
+
+    @router.delete("/policy/aliases/{alias_id}")
+    def delete_entity_alias(alias_id: str) -> Dict[str, Any]:
+        deleted = pipeline.store.delete_entity_alias(alias_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Unknown alias_id '{alias_id}'")
+        pipeline.audit.log_event(
+            user_id="admin",
+            ou_id="*",
+            key_prefix="admin",
+            source_ip="admin-control-plane",
+            endpoint=f"/v1/admin/policy/aliases/{alias_id}",
+            action="ADMIN_ALIAS_DELETE",
+            statutes=["THAI_PDPA_PII_POLICY"],
+            pii_summary=[],
+            provider="Control Plane",
+            model="entity-aliasing",
+            prompt_tokens=0,
+            completion_tokens=0,
+            cost_usd=0.0,
+            latency_ms=0.0,
+            metadata={"alias_id": alias_id, "deleted": True},
+        )
+        return {"deleted": True, "alias_id": alias_id}
+
+    # --- Stateless Privacy Egress Policy ---
+    @router.get("/policy/privacy-egress")
+    def get_privacy_egress_policy() -> Dict[str, Any]:
+        stored = pipeline.store.get_policy("privacy_egress")
+        return {
+            "stored": stored,
+            "effective": resolve_effective_privacy_egress(stored),
+        }
+
+    @router.put("/policy/privacy-egress")
+    def update_privacy_egress_policy(body: PrivacyEgressPolicyIn) -> Dict[str, Any]:
+        saved = pipeline.store.set_policy("privacy_egress", body.model_dump())
+        eff = resolve_effective_privacy_egress(saved)
+        pipeline.audit.log_event(
+            user_id="admin",
+            ou_id="*",
+            key_prefix="admin",
+            source_ip="admin-control-plane",
+            endpoint="/v1/admin/policy/privacy-egress",
+            action="ADMIN_PRIVACY_EGRESS_UPDATE",
+            statutes=["THAI_PDPA_PII_POLICY"],
+            pii_summary=[],
+            provider="Control Plane",
+            model="privacy-egress",
+            prompt_tokens=0,
+            completion_tokens=0,
+            cost_usd=0.0,
+            latency_ms=0.0,
+            metadata={"effective": eff},
+        )
+        return {"stored": saved, "effective": eff}
 
     return router

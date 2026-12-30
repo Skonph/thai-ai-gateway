@@ -106,3 +106,20 @@ class GatewayStoreProtocol(Protocol):
         model: Optional[str] = None,
         limit: int = 10000,
     ) -> List[Dict[str, Any]]: ...
+    def list_entity_aliases(
+        self,
+        ou_id: Optional[str] = None,
+        enabled_only: bool = False,
+        include_global: bool = False,
+    ) -> List[Dict[str, Any]]: ...
+    def upsert_entity_alias(
+        self,
+        *,
+        ou_id: str,
+        canonical_name: str,
+        alias_token: str,
+        rehydrate_on_response: bool = True,
+        enabled: bool = True,
+        alias_id: Optional[str] = None,
+    ) -> Dict[str, Any]: ...
+    def delete_entity_alias(self, alias_id: str) -> bool: ...

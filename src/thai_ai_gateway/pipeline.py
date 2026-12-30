@@ -30,9 +30,15 @@ from .quality.quality_gate import QualityGate
 from .routing.ensembler import VALID_ROUTING_STRATEGIES
 from .routing.providers import ProviderResult, aroute_and_invoke, route_and_invoke
 from .routing.resilience import DynamicHealthAdjuster, ModelCircuitBreakerRegistry
+from .security.entity_aliasing import apply_entity_aliases, rehydrate_entity_aliases
 from .security.injection_guard import check_injection_and_blacklist
 from .security.mcp_guard import McpToolGuard
 from .security.pii_engine import scan_and_protect_pii
+from .security.privacy_egress import (
+    caller_privacy_egress_summary,
+    ou_bypasses_local_cache,
+    resolve_effective_privacy_egress,
+)
 from .security.stream_guard import SafetyLookaheadStreamer
 from .security.thai_compliance import apply_takedown_filter, screen_thai_compliance
 from .security.threat_pack_engine import ThreatPackRegistry, ThreatPackResult
@@ -457,7 +463,42 @@ class GatewayPipeline:
                 remediation=rem,
             )
 
-        # 5b. Bilingual Input Quality & Normalization Engine (runs AFTER security preflight & PII protection)
+        # 5b. Reversible Runtime Entity / Client-Name Aliasing (OU-scoped, never in Git packs)
+        active_aliases = self.store.list_entity_aliases(ou_id=ou_id, enabled_only=True, include_global=True)
+        aliases_applied_count = 0
+        rehydrate_map: Dict[str, str] = {}
+        if active_aliases:
+            aliased_msgs: List[Dict[str, str]] = []
+            for m in sanitized_messages:
+                ar = apply_entity_aliases(m.get("content", ""), active_aliases)
+                aliased_msgs.append({"role": m["role"], "content": ar.transformed_text})
+                aliases_applied_count += ar.applied_count
+                rehydrate_map.update(ar.rehydrate_map)
+            sanitized_messages = aliased_msgs
+            if sanitized_sys:
+                ar_sys = apply_entity_aliases(sanitized_sys, active_aliases)
+                sanitized_sys = ar_sys.transformed_text
+                aliases_applied_count += ar_sys.applied_count
+                rehydrate_map.update(ar_sys.rehydrate_map)
+            aliased_chunks: List[Dict[str, Any]] = []
+            for ch in sanitized_chunks:
+                ar_ch = apply_entity_aliases(str(ch.get("content", "")), active_aliases)
+                new_ch = dict(ch)
+                new_ch["content"] = ar_ch.transformed_text
+                aliased_chunks.append(new_ch)
+                aliases_applied_count += ar_ch.applied_count
+                rehydrate_map.update(ar_ch.rehydrate_map)
+            sanitized_chunks = aliased_chunks
+
+        # 5c. Resolve privacy_egress policy (with optional GATEWAY_STRICT_STATELESS_EGRESS override)
+        eff_privacy = resolve_effective_privacy_egress(self.store.get_policy("privacy_egress"))
+        bypass_local_cache = (
+            bool(prompt_template_id or response_schema or template_vars)
+            or ou_bypasses_local_cache(ou_id, eff_privacy)
+            or aliases_applied_count > 0
+        )
+
+        # 5d. Bilingual Input Quality & Normalization Engine (runs AFTER security preflight, PII & aliasing)
         cleaned_msgs, cleaned_chunks, input_quality_report = self.input_quality.process_messages_and_chunks(
             messages=sanitized_messages,
             rag_chunks=sanitized_chunks,
@@ -465,7 +506,7 @@ class GatewayPipeline:
         )
 
         # 6. 5-Stage Quality-Preserving Token Optimizer + ACL Semantic Cache
-        effective_cache_control = "no-cache" if (prompt_template_id or response_schema or template_vars) else cache_control
+        effective_cache_control = "no-cache" if bypass_local_cache else cache_control
         opt_report, cache_hit = self.optimizer.optimize(
             messages=cleaned_msgs,
             system_prompt=sanitized_sys,
@@ -580,6 +621,9 @@ class GatewayPipeline:
                 if value_routing_policy.get("enabled", True)
                 else None
             )
+            effective_prompt_cache_cp = (
+                False if eff_privacy["disable_provider_prompt_caching"] else opt_report.prompt_cache_checkpoint
+            )
             prov_res = route_and_invoke(
                 messages=opt_report.optimized_messages,
                 system_prompt=effective_system,
@@ -588,7 +632,7 @@ class GatewayPipeline:
                 classification=classification,
                 temperature=temperature,
                 max_tokens=max_tokens,
-                prompt_cache_checkpoint=opt_report.prompt_cache_checkpoint,
+                prompt_cache_checkpoint=effective_prompt_cache_cp,
                 recommended_model=opt_report.recommended_model,
                 custom_invoker=self.provider_invoker,
                 pricing=self.pricing,
@@ -603,6 +647,7 @@ class GatewayPipeline:
                 model_value_profiles=live_value_profiles,
                 value_routing_policy=value_routing_policy,
                 routing_objective=effective_objective,
+                privacy_egress=eff_privacy,
             )
 
             # 8. Outbound Guard: screen LLM output for Sec 112 / CCA / Frontier Threat Packs / PII leaks
@@ -713,6 +758,7 @@ class GatewayPipeline:
                         health_adjuster=self.health_adjuster,
                         rag_chunks=opt_report.optimized_rag_chunks,
                         monitor=self.monitor,
+                        privacy_egress=eff_privacy,
                     )
                     if rep_res.degraded:
                         return None
@@ -1060,7 +1106,9 @@ class GatewayPipeline:
                 emitted_tool_calls = allowed_calls
                 finish_reason = "tool_calls"
 
-        assistant_msg: Dict[str, Any] = {"role": "assistant", "content": answer}
+        # Rehydrate alias tokens for authenticated caller AFTER outbound screening & audit persistence
+        caller_answer = rehydrate_entity_aliases(answer, rehydrate_map) if rehydrate_map else answer
+        assistant_msg: Dict[str, Any] = {"role": "assistant", "content": caller_answer}
         if emitted_tool_calls:
             assistant_msg["tool_calls"] = emitted_tool_calls
 
@@ -1072,6 +1120,8 @@ class GatewayPipeline:
             "provider": provider_used,
             "residency": residency,
             "pii_findings": pii_findings_summary,
+            "aliases_applied_count": aliases_applied_count,
+            "privacy_egress": caller_privacy_egress_summary(ou_id, eff_privacy),
             "statutes_triggered": statutes_triggered,
             "warnings": all_warnings,
             "policy_bundle": policy_bundle_info,
@@ -1236,9 +1286,13 @@ class GatewayPipeline:
                 )
 
             user_only_pii = scan_and_protect_pii(user_text, self.store.get_policy("pii_policy"), custom_rules=custom_pii)
+            async_aliases = self.store.list_entity_aliases(ou_id=ctx.ou["ou_id"], enabled_only=True, include_global=True)
+            async_prompt_text = apply_entity_aliases(user_only_pii.transformed_text, async_aliases).transformed_text if async_aliases else user_only_pii.transformed_text
+            async_sys_text = apply_entity_aliases(system_prompt, async_aliases).transformed_text if (async_aliases and system_prompt) else system_prompt
+            eff_privacy_async = resolve_effective_privacy_egress(self.store.get_policy("privacy_egress"))
             prov_res = await aroute_and_invoke(
-                messages=[{"role": "user", "content": user_only_pii.transformed_text}],
-                system_prompt=system_prompt,
+                messages=[{"role": "user", "content": async_prompt_text}],
+                system_prompt=async_sys_text,
                 requested_model=str(kwargs.get("requested_model") or "auto"),
                 requires_thailand_residency=pii_res.requires_thailand_residency,
                 classification=str(kwargs.get("classification") or "general"),
@@ -1252,6 +1306,7 @@ class GatewayPipeline:
                 monitor=self.monitor,
                 value_routing_policy=self.value_engine.get_policy(),
                 routing_objective=kwargs.get("routing_objective"),
+                privacy_egress=eff_privacy_async,
             )
             # Never mutate self.provider_invoker under concurrency — run post-processing on a lightweight view
             scoped = object.__new__(GatewayPipeline)
@@ -1345,16 +1400,32 @@ class GatewayPipeline:
             return
 
         user_only_pii = scan_and_protect_pii(all_input_text, pii_pol, custom_rules=custom_pii)
+        stream_aliases = self.store.list_entity_aliases(ou_id=ctx.ou["ou_id"], enabled_only=True, include_global=True)
+        stream_aliases_count = 0
+        stream_rehydrate_map: Dict[str, str] = {}
+        stream_prompt_text = user_only_pii.transformed_text
+        stream_sys_text = system_prompt
+        if stream_aliases:
+            ar_st = apply_entity_aliases(stream_prompt_text, stream_aliases)
+            stream_prompt_text = ar_st.transformed_text
+            stream_aliases_count += ar_st.applied_count
+            stream_rehydrate_map.update(ar_st.rehydrate_map)
+            if stream_sys_text:
+                ar_sy = apply_entity_aliases(stream_sys_text, stream_aliases)
+                stream_sys_text = ar_sy.transformed_text
+                stream_aliases_count += ar_sy.applied_count
+                stream_rehydrate_map.update(ar_sy.rehydrate_map)
+        eff_privacy_stream = resolve_effective_privacy_egress(self.store.get_policy("privacy_egress"))
         iq_pol = self.store.get_policy("input_quality_policy")
         cleaned_stream_msgs, _, stream_iq_report = self.input_quality.process_messages_and_chunks(
-            messages=[{"role": "user", "content": user_only_pii.transformed_text}],
+            messages=[{"role": "user", "content": stream_prompt_text}],
             rag_chunks=None,
             policy=iq_pol,
         )
         # Invoke upstream model (in simulated/non-streaming adapters we chunk the output through the lookahead buffer)
         prov_res = route_and_invoke(
             messages=cleaned_stream_msgs,
-            system_prompt=system_prompt,
+            system_prompt=stream_sys_text,
             requested_model=requested_model,
             requires_thailand_residency=pre_pii.requires_thailand_residency,
             classification=str(kwargs.get("classification") or "general"),
@@ -1368,6 +1439,7 @@ class GatewayPipeline:
             monitor=self.monitor,
             value_routing_policy=self.value_engine.get_policy(),
             routing_objective=kwargs.get("routing_objective"),
+            privacy_egress=eff_privacy_stream,
         )
 
         guard = SafetyLookaheadStreamer(
@@ -1377,6 +1449,7 @@ class GatewayPipeline:
             custom_blacklist=custom_bl,
             threat_packs=self.threat_packs,
             threat_packs_policy=tp_pol,
+            rehydrate_map=stream_rehydrate_map,
             window_chars=window_chars,
             overlap_chars=overlap_chars,
         )
@@ -1450,7 +1523,11 @@ class GatewayPipeline:
                 "object": "chat.completion.chunk",
                 "model": prov_res.model,
                 "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-                "governance": {"input_quality": stream_iq_report},
+                "governance": {
+                    "input_quality": stream_iq_report,
+                    "aliases_applied_count": stream_aliases_count,
+                    "privacy_egress": caller_privacy_egress_summary(ctx.ou["ou_id"], eff_privacy_stream),
+                },
             }
         finally:
             lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)

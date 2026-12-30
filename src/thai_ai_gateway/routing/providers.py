@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ..optimizer.token_optimizer import estimate_tokens
+from ..security.privacy_egress import resolve_effective_privacy_egress, sanitize_outbound_payload
 from .ensembler import execute_ensemble, score_response_quality
 from .http_transport import post_json_async, post_json_sync
 from .resilience import (
@@ -78,6 +79,28 @@ def _simulate_answer(
     )
 
 
+def build_openai_outbound_payload(
+    *,
+    model: str,
+    messages: List[Dict[str, Any]],
+    temperature: float = 0.2,
+    max_tokens: int = 700,
+    extra: Optional[Dict[str, Any]] = None,
+    privacy_egress: Optional[Dict[str, Any]] = None,
+    provider_kind: str = "openai",
+) -> Dict[str, Any]:
+    """Build an OpenAI/OpenRouter-compatible outbound payload sanitized by `privacy_egress`."""
+    payload: Dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    if extra:
+        payload.update(extra)
+    return sanitize_outbound_payload(payload, provider_kind=provider_kind, privacy_egress=privacy_egress)
+
+
 def _invoke_bedrock(
     messages: List[Dict[str, str]],
     system_prompt: str,
@@ -85,10 +108,12 @@ def _invoke_bedrock(
     temperature: float,
     max_tokens: int,
     prompt_cache_checkpoint: bool,
+    privacy_egress: Optional[Dict[str, Any]] = None,
 ) -> ProviderResult:
     region = os.getenv("AWS_REGION", "ap-southeast-7")
     demo_fallback = os.getenv("BEDROCK_DEMO_FALLBACK", "true").lower() in ("1", "true", "yes")
     residency = f"100% Thailand / APAC Profile (AWS {region})"
+    eff_privacy = resolve_effective_privacy_egress(privacy_egress)
 
     try:
         import boto3
@@ -103,7 +128,7 @@ def _invoke_bedrock(
     sys_blocks: List[Dict] = []
     if system_prompt:
         sys_blocks.append({"text": system_prompt})
-        if prompt_cache_checkpoint:
+        if prompt_cache_checkpoint and not eff_privacy["disable_provider_prompt_caching"]:
             sys_blocks.append({"cachePoint": {"type": "default"}})
 
     try:
@@ -141,6 +166,7 @@ def _invoke_cloudflare(
     model: str,
     temperature: float,
     max_tokens: int,
+    privacy_egress: Optional[Dict[str, Any]] = None,
 ) -> ProviderResult:
     account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
     api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
@@ -150,14 +176,19 @@ def _invoke_cloudflare(
 
     payload_msgs = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + messages
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
-    data = post_json_sync(
-        url,
-        payload={
+    payload = sanitize_outbound_payload(
+        {
             "model": model,
             "messages": payload_msgs,
             "max_tokens": max_tokens,
             "temperature": temperature,
         },
+        provider_kind="cloudflare",
+        privacy_egress=privacy_egress,
+    )
+    data = post_json_sync(
+        url,
+        payload=payload,
         headers={"Authorization": f"Bearer {api_token}"},
         timeout_s=30.0,
     )
@@ -180,6 +211,7 @@ async def _ainvoke_cloudflare(
     model: str,
     temperature: float,
     max_tokens: int,
+    privacy_egress: Optional[Dict[str, Any]] = None,
 ) -> ProviderResult:
     account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
     api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
@@ -189,14 +221,19 @@ async def _ainvoke_cloudflare(
 
     payload_msgs = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + messages
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
-    data = await post_json_async(
-        url,
-        payload={
+    payload = sanitize_outbound_payload(
+        {
             "model": model,
             "messages": payload_msgs,
             "max_tokens": max_tokens,
             "temperature": temperature,
         },
+        provider_kind="cloudflare",
+        privacy_egress=privacy_egress,
+    )
+    data = await post_json_async(
+        url,
+        payload=payload,
         headers={"Authorization": f"Bearer {api_token}"},
         timeout_s=30.0,
     )
@@ -222,6 +259,7 @@ async def ainvoke_model_direct(
     max_tokens: int = 700,
     prompt_cache_checkpoint: bool = False,
     custom_invoker=None,
+    privacy_egress: Optional[Dict[str, Any]] = None,
 ) -> ProviderResult:
     if custom_invoker is not None:
         out = custom_invoker(messages, system_prompt, model, tier)
@@ -230,9 +268,9 @@ async def ainvoke_model_direct(
         return out
     if tier == "tier1":
         return await asyncio.to_thread(
-            _invoke_bedrock, messages, system_prompt, model, temperature, max_tokens, prompt_cache_checkpoint
+            _invoke_bedrock, messages, system_prompt, model, temperature, max_tokens, prompt_cache_checkpoint, privacy_egress
         )
-    return await _ainvoke_cloudflare(messages, system_prompt, model, temperature, max_tokens)
+    return await _ainvoke_cloudflare(messages, system_prompt, model, temperature, max_tokens, privacy_egress)
 
 
 def invoke_model_direct(
@@ -244,12 +282,13 @@ def invoke_model_direct(
     max_tokens: int = 700,
     prompt_cache_checkpoint: bool = False,
     custom_invoker=None,
+    privacy_egress: Optional[Dict[str, Any]] = None,
 ) -> ProviderResult:
     if custom_invoker is not None:
         return custom_invoker(messages, system_prompt, model, tier)
     if tier == "tier1":
-        return _invoke_bedrock(messages, system_prompt, model, temperature, max_tokens, prompt_cache_checkpoint)
-    return _invoke_cloudflare(messages, system_prompt, model, temperature, max_tokens)
+        return _invoke_bedrock(messages, system_prompt, model, temperature, max_tokens, prompt_cache_checkpoint, privacy_egress)
+    return _invoke_cloudflare(messages, system_prompt, model, temperature, max_tokens, privacy_egress)
 
 
 def route_and_invoke(
@@ -275,6 +314,7 @@ def route_and_invoke(
     model_value_profiles: Optional[Dict[str, Dict[str, Any]]] = None,
     value_routing_policy: Optional[Dict[str, Any]] = None,
     routing_objective: Optional[str] = None,
+    privacy_egress: Optional[Dict[str, Any]] = None,
 ) -> ProviderResult:
     """
     Resilient Residency-Aware LLM Router supporting:
@@ -380,6 +420,7 @@ def route_and_invoke(
             max_tokens=max_tokens,
             prompt_cache_checkpoint=prompt_cache_checkpoint,
             custom_invoker=custom_invoker,
+            privacy_egress=privacy_egress,
         )
 
     # Multi-model ensembling path
@@ -485,6 +526,7 @@ async def aroute_and_invoke(
     model_value_profiles: Optional[Dict[str, Dict[str, Any]]] = None,
     value_routing_policy: Optional[Dict[str, Any]] = None,
     routing_objective: Optional[str] = None,
+    privacy_egress: Optional[Dict[str, Any]] = None,
 ) -> ProviderResult:
     """Async non-blocking equivalent of `route_and_invoke` supporting concurrent httpx & coroutine invokers."""
     if custom_invoker is not None and inspect.iscoroutinefunction(custom_invoker):
@@ -522,7 +564,7 @@ async def aroute_and_invoke(
         tier = "tier1" if pin_tier1 else infer_model_tier(primary_model, pricing)
         t0 = time.perf_counter()
         res = await ainvoke_model_direct(
-            messages, system_prompt, primary_model, tier, temperature, max_tokens, prompt_cache_checkpoint, custom_invoker
+            messages, system_prompt, primary_model, tier, temperature, max_tokens, prompt_cache_checkpoint, custom_invoker, privacy_egress
         )
         lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if circuit_breakers and resilience_enabled:
@@ -548,7 +590,7 @@ async def aroute_and_invoke(
         if routing_strategy == "single" and infer_model_tier(primary, pricing) == "tier2":
             t0 = time.perf_counter()
             try:
-                res = await _ainvoke_cloudflare(messages, system_prompt, primary, temperature, max_tokens)
+                res = await _ainvoke_cloudflare(messages, system_prompt, primary, temperature, max_tokens, privacy_egress)
                 lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 if circuit_breakers:
                     circuit_breakers.record_success(primary)
@@ -586,4 +628,5 @@ async def aroute_and_invoke(
         model_value_profiles=model_value_profiles,
         value_routing_policy=value_routing_policy,
         routing_objective=routing_objective,
+        privacy_egress=privacy_egress,
     )

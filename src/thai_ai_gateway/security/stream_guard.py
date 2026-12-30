@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from .entity_aliasing import rehydrate_entity_aliases
 from .injection_guard import check_injection_and_blacklist
 from .pii_engine import scan_and_protect_pii
 from .thai_compliance import screen_thai_compliance
@@ -43,6 +44,7 @@ class SafetyLookaheadStreamer:
         custom_blacklist: Optional[List[Dict[str, Any]]] = None,
         threat_packs: Optional[ThreatPackRegistry] = None,
         threat_packs_policy: Optional[Dict[str, Any]] = None,
+        rehydrate_map: Optional[Dict[str, str]] = None,
         window_chars: int = 160,
         overlap_chars: int = 64,
     ):
@@ -52,8 +54,11 @@ class SafetyLookaheadStreamer:
         self.custom_blacklist = custom_blacklist or []
         self.threat_packs = threat_packs
         self.threat_packs_policy = threat_packs_policy or {}
-        self.window_chars = max(32, int(window_chars))
-        self.overlap_chars = max(16, min(int(overlap_chars), self.window_chars - 16))
+        self.rehydrate_map = dict(rehydrate_map or {})
+        max_tok = max((len(k) for k in self.rehydrate_map), default=0)
+        eff_overlap = max(int(overlap_chars), max_tok + 4 if max_tok else 0)
+        self.window_chars = max(32, int(window_chars), eff_overlap + 16)
+        self.overlap_chars = max(16, min(eff_overlap, self.window_chars - 16))
         self._buffer = ""
         self._halted = False
         self._full_sanitized: List[str] = []
@@ -154,12 +159,25 @@ class SafetyLookaheadStreamer:
             return StreamChunkDecision(pii_findings=decision.pii_findings)
 
         flush_upto = max(1, len(sanitized) - self.overlap_chars)
+        if self.rehydrate_map:
+            max_tok = max(len(k) for k in self.rehydrate_map)
+            scan_start = max(0, flush_upto - max_tok)
+            last_open = sanitized.rfind("[", scan_start, flush_upto)
+            if last_open != -1 and sanitized.find("]", last_open, flush_upto) == -1:
+                flush_upto = last_open
+        if flush_upto <= 0:
+            self._buffer = sanitized
+            if decision.pii_findings:
+                self._record_findings(decision.pii_findings)
+            return StreamChunkDecision(emit_text="", pii_findings=decision.pii_findings)
         emit_part = sanitized[:flush_upto]
         self._buffer = sanitized[flush_upto:]
+        # Keep _full_sanitized aliased (never raw client names in audit logs)
         self._full_sanitized.append(emit_part)
         if decision.pii_findings:
             self._record_findings(decision.pii_findings)
-        return StreamChunkDecision(emit_text=emit_part, pii_findings=decision.pii_findings)
+        caller_text = rehydrate_entity_aliases(emit_part, self.rehydrate_map) if self.rehydrate_map else emit_part
+        return StreamChunkDecision(emit_text=caller_text, pii_findings=decision.pii_findings)
 
     def flush(self) -> StreamChunkDecision:
         if self._halted or not self._buffer:
@@ -172,4 +190,6 @@ class SafetyLookaheadStreamer:
         self._full_sanitized.append(decision.emit_text)
         if decision.pii_findings:
             self._record_findings(decision.pii_findings)
+        if self.rehydrate_map:
+            decision.emit_text = rehydrate_entity_aliases(decision.emit_text, self.rehydrate_map)
         return decision
