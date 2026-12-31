@@ -91,7 +91,7 @@ jobs:
           pip-audit --skip-editable --desc --progress-spinner off
 
       - name: Install Sigstore Cosign (for Trivy binary signature check)
-        uses: sigstore/cosign-installer@v4
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Trivy IaC Config Scan (Dockerfile, v0.69.3 Cosign-verified)
         env:
