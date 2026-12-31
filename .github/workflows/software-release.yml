@@ -31,10 +31,10 @@ jobs:
       eval_passed: ${{ steps.eval_gate.outputs.eval_passed }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -175,7 +175,7 @@ jobs:
           echo "Docker Prometheus /metrics smoke PASSED"
 
       - name: Install Sigstore Cosign (for Trivy binary signature check)
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@v4
 
       - name: Trivy Container CVE Scan (v0.69.3 binary, Cosign-verified)
         env:
@@ -201,7 +201,7 @@ jobs:
           "${RUNNER_TEMP}/trivy" image --severity CRITICAL --ignore-unfixed --exit-code 1 --format table thai-ai-gateway:smoke
 
       - name: Upload verified software release bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: software-release-bundle
           path: dist/
@@ -221,13 +221,13 @@ jobs:
       attestations: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Sigstore Cosign
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@v4
 
       - name: Log in to GitHub Container Registry (GHCR)
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -274,7 +274,7 @@ jobs:
 
       - name: Emit SLSA Build Provenance Attestation
         if: steps.push.outputs.ghcr_status == 'published'
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ steps.push.outputs.image_name }}
           subject-digest: ${{ steps.push.outputs.image_digest }}
@@ -288,7 +288,7 @@ jobs:
       contents: write
     steps:
       - name: Download verified release bundle artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: software-release-bundle
           path: dist
