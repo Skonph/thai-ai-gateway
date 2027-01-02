@@ -205,6 +205,18 @@ class PostgresGatewayStore:
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_entity_aliases_ou ON entity_aliases(ou_id);
+        CREATE TABLE IF NOT EXISTS forensic_vault (
+            event_id TEXT PRIMARY KEY,
+            ou_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            ciphertext_b64 TEXT NOT NULL,
+            key_id TEXT NOT NULL,
+            encrypted_dek_b64 TEXT NOT NULL DEFAULT '',
+            created_at_utc TEXT NOT NULL,
+            retention_until TEXT NOT NULL,
+            legal_hold INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_forensic_vault_ret ON forensic_vault(legal_hold, retention_until);
         """
         with self._conn.cursor() as cur:
             for stmt in [s.strip() for s in ddl.split(";") if s.strip()]:
@@ -827,6 +839,78 @@ class PostgresGatewayStore:
             cur.execute("DELETE FROM entity_aliases WHERE alias_id = %s", (str(alias_id),))
             self._conn.commit()
             return cur.rowcount > 0
+
+    def insert_forensic_vault_entry(self, entry: Dict[str, Any]) -> None:
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO forensic_vault (
+                    event_id, ou_id, user_id, ciphertext_b64, key_id,
+                    encrypted_dek_b64, created_at_utc, retention_until, legal_hold
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT(event_id) DO UPDATE SET
+                    ciphertext_b64=EXCLUDED.ciphertext_b64,
+                    key_id=EXCLUDED.key_id,
+                    encrypted_dek_b64=EXCLUDED.encrypted_dek_b64,
+                    retention_until=EXCLUDED.retention_until,
+                    legal_hold=EXCLUDED.legal_hold
+                """,
+                (
+                    str(entry["event_id"]),
+                    str(entry["ou_id"]),
+                    str(entry["user_id"]),
+                    str(entry["ciphertext_b64"]),
+                    str(entry["key_id"]),
+                    str(entry.get("encrypted_dek_b64") or ""),
+                    str(entry["created_at_utc"]),
+                    str(entry["retention_until"]),
+                    1 if entry.get("legal_hold") else 0,
+                ),
+            )
+            self._conn.commit()
+
+    def get_forensic_vault_entry(self, event_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute(
+                "SELECT * FROM forensic_vault WHERE event_id = %s",
+                (str(event_id),),
+            )
+            row = cur.fetchone()
+        if not row:
+            return None
+        return {
+            "event_id": str(row["event_id"]),
+            "ou_id": str(row["ou_id"]),
+            "user_id": str(row["user_id"]),
+            "ciphertext_b64": str(row["ciphertext_b64"]),
+            "key_id": str(row["key_id"]),
+            "encrypted_dek_b64": str(row["encrypted_dek_b64"]),
+            "created_at_utc": str(row["created_at_utc"]),
+            "retention_until": str(row["retention_until"]),
+            "legal_hold": bool(row["legal_hold"]),
+        }
+
+    def set_forensic_vault_legal_hold(
+        self, event_id: str, new_retention_until: str, legal_hold: bool = True
+    ) -> bool:
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute(
+                "UPDATE forensic_vault SET retention_until = %s, legal_hold = %s WHERE event_id = %s",
+                (str(new_retention_until), 1 if legal_hold else 0, str(event_id)),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def purge_expired_forensic_vault(self, now_utc: Optional[str] = None) -> int:
+        cutoff = now_utc or _utc_now_iso()
+        with self._lock, self._conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM forensic_vault WHERE legal_hold = 0 AND retention_until < %s",
+                (str(cutoff),),
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
 
 
 def create_gateway_store(

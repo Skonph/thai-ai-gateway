@@ -47,6 +47,35 @@ _HEX_RE = re.compile(
 _B64_RE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/=])")
 
 DEFAULT_MAX_INPUT_CHARS = 32_768
+DEFAULT_WINDOW_OVERLAP = 512
+DEFAULT_MAX_TOTAL_CHARS = 262_144
+DEFAULT_MAX_VARIANTS = 64
+
+
+def _slice_windows(
+    text: str,
+    window_size: int,
+    overlap: int = DEFAULT_WINDOW_OVERLAP,
+    max_total_chars: int = DEFAULT_MAX_TOTAL_CHARS,
+) -> List[str]:
+    """Slice oversized text into overlapping windows plus a guaranteed tail window (TGW-161-02)."""
+    if len(text) <= window_size:
+        return [text]
+    eff_overlap = max(0, min(overlap, window_size // 2))
+    stride = max(1, window_size - eff_overlap)
+    limit = min(len(text), max(window_size, max_total_chars))
+    windows: List[str] = []
+    pos = 0
+    while pos < limit:
+        windows.append(text[pos : pos + window_size])
+        if pos + window_size >= limit:
+            break
+        pos += stride
+    if len(text) > max_total_chars:
+        tail = text[-window_size:]
+        if not windows or windows[-1] != tail:
+            windows.append(tail)
+    return windows
 DEFAULT_MAX_TOKEN_BYTES = 8_192
 
 
@@ -114,42 +143,58 @@ def extract_canonical_variants(
     max_depth: int = 2,
     max_input_chars: int = DEFAULT_MAX_INPUT_CHARS,
     max_token_bytes: int = DEFAULT_MAX_TOKEN_BYTES,
+    max_total_chars: int = DEFAULT_MAX_TOTAL_CHARS,
+    max_variants: int = DEFAULT_MAX_VARIANTS,
     decode_base64: bool = True,
     decode_url: bool = True,
     decode_hex: bool = True,
 ) -> List[Tuple[str, str]]:
     """
     Return deduplicated `(variant_text, transform_tag)` tuples bounded by
-    `max_depth` and input/token size caps to prevent zip-bomb or ReDoS DoS.
+    `max_depth`, per-window `max_input_chars`, and token size caps.
+    Uses overlapping sliding windows plus a guaranteed tail window so payloads
+    placed beyond 32 KB can never evade security screening (TGW-161-02).
     """
     if not text:
         return []
 
-    bounded = text[:max_input_chars]
+    win_size = max(64, int(max_input_chars))
+    windows = _slice_windows(text, window_size=win_size, max_total_chars=max_total_chars)
     seen: set[str] = set()
     variants: List[Tuple[str, str]] = []
 
     def _add(val: str, tag: str) -> bool:
         if not val:
             return False
-        clipped = val[:max_input_chars]
+        clipped = val[:win_size]
         if clipped in seen:
             return False
         seen.add(clipped)
         variants.append((clipped, tag))
         return True
 
-    _add(bounded, "plain")
-    frontier: List[Tuple[str, str]] = [(bounded, "plain")]
+    # Pass 1: Guarantee plain + canonical coverage of EVERY window before decoding
+    # so decoy encoded tokens in early windows can never starve later windows.
+    decode_frontier: List[Tuple[str, str]] = []
+    for w in windows:
+        _add(w, "plain")
+        norm = normalize_text(w)
+        _add(norm, "canonical")
+        decode_frontier.append((norm, "canonical"))
 
+    # Pass 2: Bounded-depth URL, Hex, and Base64 decoding across windows
+    frontier = decode_frontier
+    cap = max(len(variants), int(max_variants))
     for _ in range(max(1, max_depth)):
         next_frontier: List[Tuple[str, str]] = []
         for current, current_tag in frontier:
+            if len(variants) >= cap:
+                break
             norm = normalize_text(current)
             if _add(norm, "canonical" if current_tag == "plain" else current_tag):
                 next_frontier.append((norm, "canonical" if current_tag == "plain" else current_tag))
 
-            if decode_url and "%" in norm:
+            if decode_url and "%" in norm and len(variants) < cap:
                 try:
                     unq = urllib.parse.unquote(norm)
                 except Exception:
@@ -159,27 +204,24 @@ def extract_canonical_variants(
                     if _add(unq_norm, "url"):
                         next_frontier.append((unq_norm, "url"))
 
-            if decode_hex:
+            if decode_hex and len(variants) < cap:
                 for dec_h in _decode_hex_candidates(norm, max_token_bytes=max_token_bytes):
-                    if len(variants) >= 16:
+                    if len(variants) >= cap:
                         break
                     dec_h_norm = normalize_text(dec_h)
                     if _add(dec_h_norm, "hex"):
                         next_frontier.append((dec_h_norm, "hex"))
 
-            if decode_base64 and len(variants) < 16:
+            if decode_base64 and len(variants) < cap:
                 for dec_b in _decode_base64_candidates(norm, max_token_bytes=max_token_bytes):
-                    if len(variants) >= 16:
+                    if len(variants) >= cap:
                         break
                     dec_b_norm = normalize_text(dec_b)
                     if _add(dec_b_norm, "base64"):
                         next_frontier.append((dec_b_norm, "base64"))
 
-            if len(variants) >= 16:
-                break
-
-        if not next_frontier or len(variants) >= 16:
+        if not next_frontier or len(variants) >= cap:
             break
-        frontier = next_frontier[:8]
+        frontier = next_frontier[:16]
 
     return variants

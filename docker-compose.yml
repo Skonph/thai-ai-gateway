@@ -5,7 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: thai-ai-gateway
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - ADMIN_API_KEY=${ADMIN_API_KEY:-tgw-admin-change-me-in-prod}
       - AWS_REGION=${AWS_REGION:-ap-southeast-7}
@@ -15,6 +15,18 @@ services:
       - CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - GATEWAY_DB_PATH=/app/data/gateway.db
+      - FORENSIC_VAULT_ENABLED=${FORENSIC_VAULT_ENABLED:-false}
+      - FORENSIC_MASTER_KEY=${FORENSIC_MASTER_KEY:-}
+      - FORENSIC_KMS_KEY_ID=${FORENSIC_KMS_KEY_ID:-}
+      - AUDIT_S3_KMS_KEY_ID=${AUDIT_S3_KMS_KEY_ID:-}
+      - GATEWAY_REQUIRE_HMAC_SIGNATURE=${GATEWAY_REQUIRE_HMAC_SIGNATURE:-false}
+      - GATEWAY_HMAC_SECRET=${GATEWAY_HMAC_SECRET:-}
+      - GATEWAY_HMAC_MAX_SKEW_SECONDS=${GATEWAY_HMAC_MAX_SKEW_SECONDS:-300}
+      - GATEWAY_HMAC_MAX_BODY_BYTES=${GATEWAY_HMAC_MAX_BODY_BYTES:-5242880}
+      - GATEWAY_REQUIRE_MTLS_HEADER=${GATEWAY_REQUIRE_MTLS_HEADER:-false}
+      - GATEWAY_MTLS_ALLOWED_SUBJECTS=${GATEWAY_MTLS_ALLOWED_SUBJECTS:-}
+      - GATEWAY_MTLS_ALLOWED_FINGERPRINTS=${GATEWAY_MTLS_ALLOWED_FINGERPRINTS:-}
+      - GATEWAY_ENFORCE_HTTPS_OUTBOUND=${GATEWAY_ENFORCE_HTTPS_OUTBOUND:-false}
     volumes:
       - gateway_data:/app/data
     restart: unless-stopped
@@ -35,6 +47,25 @@ services:
     profiles: ["scale"]
     command: redis-server --appendonly yes
 
+  # Optional TLS 1.3 reverse proxy for SME No-VPN public-internet deployments
+  caddy:
+    image: caddy:2.9.1-alpine
+    profiles: ["sme-tls"]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - GATEWAY_DOMAIN=${GATEWAY_DOMAIN:-localhost}
+    volumes:
+      - ./deploy/sme-novpn/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - thai-ai-gateway
+    restart: unless-stopped
+
 volumes:
   gateway_data:
   pg_data:
+  caddy_data:
+  caddy_config:

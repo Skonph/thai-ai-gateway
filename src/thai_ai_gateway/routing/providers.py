@@ -49,6 +49,22 @@ class ProviderResult:
     sub_invocations: List[Dict[str, Any]] = field(default_factory=list)
     routing_decision: Optional[Dict[str, Any]] = None
     tool_calls: List[Dict[str, Any]] = field(default_factory=list)
+    resolved_model_version: str = ""
+    system_fingerprint: str = ""
+    provider_region: str = ""
+    cross_border_transfer: bool = False
+
+
+_THAILAND_SAFE_REGIONS = frozenset(
+    {"ap-southeast-7", "ap-bangkok", "thailand", "local", "local-simulated", "in-vpc"}
+)
+
+
+def _is_cross_border_region(region: str) -> bool:
+    norm = (region or "").strip().lower()
+    if not norm:
+        return False
+    return norm not in _THAILAND_SAFE_REGIONS
 
 
 def _simulate_answer(
@@ -76,6 +92,10 @@ def _simulate_answer(
         prompt_tokens=p_toks,
         completion_tokens=c_toks,
         is_live=False,
+        resolved_model_version=model,
+        system_fingerprint="simulated",
+        provider_region="local-simulated",
+        cross_border_transfer=False,
     )
 
 
@@ -151,6 +171,10 @@ def _invoke_bedrock(
             prompt_tokens=int(usage.get("inputTokens", 0)),
             completion_tokens=int(usage.get("outputTokens", 0)),
             is_live=True,
+            resolved_model_version=str(resp.get("modelId") or model),
+            system_fingerprint=str(resp.get("stopReason") or ""),
+            provider_region=region,
+            cross_border_transfer=_is_cross_border_region(region),
         )
     except Exception as exc:
         msg = str(exc).lower()
@@ -193,6 +217,7 @@ def _invoke_cloudflare(
         timeout_s=30.0,
     )
     usage = data.get("usage", {})
+    cf_region = os.getenv("CLOUDFLARE_REGION", "cloudflare-global").strip() or "cloudflare-global"
     return ProviderResult(
         answer=data["choices"][0]["message"]["content"],
         provider="Cloudflare Workers AI",
@@ -202,6 +227,10 @@ def _invoke_cloudflare(
         prompt_tokens=int(usage.get("prompt_tokens", 0)),
         completion_tokens=int(usage.get("completion_tokens", 0)),
         is_live=True,
+        resolved_model_version=str(data.get("model") or model),
+        system_fingerprint=str(data.get("system_fingerprint") or ""),
+        provider_region=cf_region,
+        cross_border_transfer=_is_cross_border_region(cf_region),
     )
 
 
@@ -238,6 +267,7 @@ async def _ainvoke_cloudflare(
         timeout_s=30.0,
     )
     usage = data.get("usage", {})
+    cf_region = os.getenv("CLOUDFLARE_REGION", "cloudflare-global").strip() or "cloudflare-global"
     return ProviderResult(
         answer=data["choices"][0]["message"]["content"],
         provider="Cloudflare Workers AI",
@@ -247,6 +277,10 @@ async def _ainvoke_cloudflare(
         prompt_tokens=int(usage.get("prompt_tokens", 0)),
         completion_tokens=int(usage.get("completion_tokens", 0)),
         is_live=True,
+        resolved_model_version=str(data.get("model") or model),
+        system_fingerprint=str(data.get("system_fingerprint") or ""),
+        provider_region=cf_region,
+        cross_border_transfer=_is_cross_border_region(cf_region),
     )
 
 
@@ -496,6 +530,10 @@ def route_and_invoke(
             degradation_mode=deg["degradation_mode"],
             fallback_attempts=attempts,
             routing_decision=routing_decision,
+            resolved_model_version=str(deg["model"]),
+            system_fingerprint="degraded",
+            provider_region="local",
+            cross_border_transfer=False,
         )
 
     if last_exc is not None:

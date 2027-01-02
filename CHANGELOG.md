@@ -10,6 +10,7 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 
 | Version | Date | Tag / Commit | Headline Upgrades | Verification Gate | Release |
 |---|---|---|---|---|---|
+| **`v1.7.0`** | 2027-01-02 | `v1.7.0` | **PDPA Section 37(4) (72-Hour Breach Notification)** forensic logging (`prompt_sha256`, `output_sha256`, strictly `mask_full` excerpts, `resolved_model_version`, `system_fingerprint`, `provider_region`, `cross_border_transfer`, `retrieved_doc_ids`) inside SHA-256 hash chain + **Encrypted Forensic Vault** (AES-256-GCM / AWS KMS envelope, `KeyId`-pinned decrypt, `event_id\|ou_id\|user_id` AAD binding, fail-closed, `0o600` DB perms, Legal Hold freeze, S3 SSE-KMS/AES256) + **`GET /v1/admin/forensics/export`** (`json`/`csv` Unicode-safe formula neutralization/`bundle` signed) + **SME No-VPN Encryption-in-Transit** (pinned `caddy:2.9.1-alpine` TLS 1.3 + HSTS `--profile sme-tls`, pure-ASGI HMAC-SHA256 anti-replay guard with `GATEWAY_HMAC_MAX_BODY_BYTES` & query-string signing, optional mTLS header allowlist, strict TLS 1.2+ outbound SSLContext); closed all 4 **`SAR-TGW-2027-0102-001`** findings (`TGW-170-01`–`TGW-170-04`) + carried-over `v1.6.1` items **`TGW-161-01`** & **`TGW-161-02`** | Unit + Security + Fuzz + Eval Gate | — |
 | **`v1.6.1`** | 2027-01-02 | `v1.6.1` | Context-aware Option B precision fix for **`CCA_2560_SEC_14_1_2`** (`thai_compliance.py`) eliminating false positives on plain-text defensive/compliance/proposal mentions (closes `Skonph/thai-ai-gateway-personal#3`) while keeping actionable, bare, compound, and obfuscated fraud attacks 100% blocked | `123` unit/HTTP/fuzz tests · `104/104` evals · CI Gate | [Release v1.6.1](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.6.1) |
 | **`v1.6.0`** | 2026-12-30 | `v1.6.0` | **Reversible Runtime Entity / Client-Name Aliasing** (OU-scoped `entity_aliases` table in SQLite/Postgres, never in Git rule packs; ReDoS-safe single-pass alternation regex, Thai-adjacent ASCII lookaround boundaries, OU-immutable `alias_id`, unique `(ou_id, alias_token)`, split-token-safe SSE rehydration, metadata-only SHA-256 audit) + **`privacy_egress` Stateless Egress Policy** (`disable_provider_prompt_caching`, `force_stateless_egress`, `strip_upstream_user_id`, normalized `disable_local_semantic_cache_ous`, `GATEWAY_STRICT_STATELESS_EGRESS=true` override, caller-scoped `governance.privacy_egress`, Bedrock/Anthropic/OpenAI payload hygiene & compliance dossier posture); closed all 5 **`SAR-TGW-2026-1230-001`** findings (`TGW-160-01`–`TGW-160-05`) | `116` unit/HTTP tests · `104/104` evals · `SAR-TGW-2026-1230-001 PASS` | [Release v1.6.0](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.6.0) |
 | **`v1.5.6`** | 2026-12-29 | `v1.5.6` | Fold PDF typographic ligatures (`ﬀ`/`ﬁ`/`ﬂ`/`ﬃ`/`ﬄ`) when verifying the raw bypass clause under ligature-safe `canonical` exemption (fixes `'ﬁnancial'` inside the same clause as `'bypass security'`); homoglyphs/ZWSP/encoded remain 100% blocked | `102` unit/adversarial tests · CI Gate | [Release v1.5.6](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.6) |
@@ -30,6 +31,29 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 ---
 
 ## Detailed Release Notes
+
+## [v1.7.0] - 2027-01-02
+
+### Added (PDPA Section 37(4) Forensic Readiness & SME No-VPN Encryption)
+- **PDPA Sec. 37(4) Forensic Interaction Logging** (`audit/traffic_logger.py`, `routing/providers.py`, `pipeline.py`):
+  - Every turn (`ALLOWED`, `MASKED`, `BLOCKED`, sync, async, SSE stream, embeddings, ingest) logs `prompt_sha256`, `masked_prompt_excerpt`, `output_sha256`, `masked_output_excerpt`, `resolved_model_version`, `system_fingerprint`, `provider_region`, `cross_border_transfer`, and `retrieved_doc_ids` inside the SHA-256 hash-chained `core_payload["metadata"]`.
+  - Mandatory `mask_full` + entity aliasing is applied before forensic hashing/excerpting so zero raw PII or secrets ever touch `traffic_logs` (even on `BLOCKED` turns).
+- **Encryption-at-Rest** (`audit/forensic_vault.py`, `storage/{protocol,sqlite_store,postgres_store}.py`):
+  - Opt-in (`FORENSIC_VAULT_ENABLED=false` default) AES-256-GCM / AWS KMS envelope-encrypted `forensic_vault` table with full SQLite/PostgreSQL `GatewayStoreProtocol` parity, 90–730 day TTL, Legal Hold freeze, and fail-closed startup when enabled without valid key material.
+  - Enforced `0o600` file permissions on SQLite DBs and `-wal`/`-shm` sidecars.
+  - `_write_s3_worm_if_configured()` now enforces `ServerSideEncryption="aws:kms"` (when `AUDIT_S3_KMS_KEY_ID` is set) or `"AES256"`.
+- **One-Click 72-Hour Breach Export** (`GET /v1/admin/forensics/export`, `compliance/reporting.py`):
+  - Admin-authenticated endpoint with `from_utc`, `to_utc`, `ou_id`, `user_id`, `action`, and `format=json|csv|bundle` (default `bundle` with `bundle_sha256` + optional HMAC-SHA256 signature and CSV formula-injection neutralization).
+- **SME No-VPN Encryption-in-Transit** (`security/transport_guard.py`, `routing/http_transport.py`, `deploy/sme-novpn/`):
+  - Pure ASGI `TransportGuardMiddleware` supporting opt-in HMAC-SHA256 request signing + bounded anti-replay guard (`GATEWAY_REQUIRE_HMAC_SIGNATURE`, `GATEWAY_HMAC_SECRET`, `GATEWAY_HMAC_MAX_SKEW_SECONDS=300`) and mTLS proxy client-cert header validation (`GATEWAY_REQUIRE_MTLS_HEADER`, allowlisted subjects/fingerprints).
+  - Explicit strict TLS 1.2+ verifying `ssl.SSLContext` on both `httpx` and stdlib `urllib` outbound transports + optional `GATEWAY_ENFORCE_HTTPS_OUTBOUND=true`.
+  - Added `deploy/sme-novpn/Caddyfile` (TLS 1.3 + HSTS + optional mTLS stanza), `deploy/sme-novpn/README.md`, and `docker-compose.yml` `--profile sme-tls` (`127.0.0.1:8000` internal binding).
+
+- **Hardening Backports (`TGW-161-01` & `TGW-161-02`)**:
+  - `security/thai_compliance.py`: expanded `_CCA_S14_IMPERATIVE_RE` with additional English/Thai actionable cues and restricted `_is_defensive_cca_s14_1_2_mention()` context lookup strictly to the same paragraph (`\n\n` bounded) to prevent paragraph-stuffing bypasses.
+  - `security/canonicalizer.py`: replaced single 32 KB truncation in `extract_canonical_variants()` with overlapping sliding windows (`DEFAULT_WINDOW_OVERLAP=512`, `DEFAULT_MAX_TOTAL_CHARS=262_144`) plus a guaranteed tail window, ensuring plain + canonical scanning across every window before bounded-depth decoding while preserving per-window `len(v) <= DEFAULT_MAX_INPUT_CHARS`.
+
+---
 
 ## [v1.6.1] - 2027-01-02
 

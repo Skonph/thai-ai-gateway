@@ -39,6 +39,19 @@ class SqliteGatewayStore:
             self._init_schema()
             if seed_defaults:
                 self._seed_defaults()
+        if db_path != ":memory:":
+            self._enforce_file_permissions(db_path)
+
+    @staticmethod
+    def _enforce_file_permissions(db_path: str) -> None:
+        """Restrict SQLite DB and WAL/SHM sidecar files to owner read/write (0o600)."""
+        for suffix in ("", "-wal", "-shm"):
+            fpath = f"{db_path}{suffix}"
+            if os.path.exists(fpath):
+                try:
+                    os.chmod(fpath, 0o600)
+                except OSError:
+                    pass
 
     def close(self) -> None:
         with self._lock:
@@ -114,6 +127,19 @@ class SqliteGatewayStore:
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_entity_aliases_ou ON entity_aliases(ou_id);
+
+            CREATE TABLE IF NOT EXISTS forensic_vault (
+                event_id TEXT PRIMARY KEY,
+                ou_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                ciphertext_b64 TEXT NOT NULL,
+                key_id TEXT NOT NULL,
+                encrypted_dek_b64 TEXT NOT NULL DEFAULT '',
+                created_at_utc TEXT NOT NULL,
+                retention_until TEXT NOT NULL,
+                legal_hold INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_forensic_vault_ret ON forensic_vault(legal_hold, retention_until);
 
             CREATE TABLE IF NOT EXISTS custom_blacklist_rules (
                 rule_id TEXT PRIMARY KEY,
@@ -2363,3 +2389,74 @@ class SqliteGatewayStore:
             cur = self._conn.execute("DELETE FROM entity_aliases WHERE alias_id = ?", (str(alias_id),))
             self._conn.commit()
             return cur.rowcount > 0
+
+    def insert_forensic_vault_entry(self, entry: Dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO forensic_vault (
+                    event_id, ou_id, user_id, ciphertext_b64, key_id,
+                    encrypted_dek_b64, created_at_utc, retention_until, legal_hold
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(event_id) DO UPDATE SET
+                    ciphertext_b64=excluded.ciphertext_b64,
+                    key_id=excluded.key_id,
+                    encrypted_dek_b64=excluded.encrypted_dek_b64,
+                    retention_until=excluded.retention_until,
+                    legal_hold=excluded.legal_hold
+                """,
+                (
+                    str(entry["event_id"]),
+                    str(entry["ou_id"]),
+                    str(entry["user_id"]),
+                    str(entry["ciphertext_b64"]),
+                    str(entry["key_id"]),
+                    str(entry.get("encrypted_dek_b64") or ""),
+                    str(entry["created_at_utc"]),
+                    str(entry["retention_until"]),
+                    1 if entry.get("legal_hold") else 0,
+                ),
+            )
+            self._conn.commit()
+
+    def get_forensic_vault_entry(self, event_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM forensic_vault WHERE event_id = ?",
+                (str(event_id),),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "event_id": str(row["event_id"]),
+            "ou_id": str(row["ou_id"]),
+            "user_id": str(row["user_id"]),
+            "ciphertext_b64": str(row["ciphertext_b64"]),
+            "key_id": str(row["key_id"]),
+            "encrypted_dek_b64": str(row["encrypted_dek_b64"]),
+            "created_at_utc": str(row["created_at_utc"]),
+            "retention_until": str(row["retention_until"]),
+            "legal_hold": bool(row["legal_hold"]),
+        }
+
+    def set_forensic_vault_legal_hold(
+        self, event_id: str, new_retention_until: str, legal_hold: bool = True
+    ) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE forensic_vault SET retention_until = ?, legal_hold = ? WHERE event_id = ?",
+                (str(new_retention_until), 1 if legal_hold else 0, str(event_id)),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def purge_expired_forensic_vault(self, now_utc: Optional[str] = None) -> int:
+        cutoff = now_utc or _utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM forensic_vault WHERE legal_hold = 0 AND retention_until < ?",
+                (str(cutoff),),
+            )
+            self._conn.commit()
+            return int(cur.rowcount)

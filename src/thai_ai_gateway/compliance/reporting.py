@@ -163,6 +163,16 @@ def _sign_report_hmac(evidence_sha256: str, secret: str) -> Optional[str]:
     return hmac.new(secret.encode("utf-8"), evidence_sha256.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def _csv_safe(val: Any) -> str:
+    """Neutralize spreadsheet formula injection (=, +, -, @, tab, CR, LF) including Unicode whitespace prefixes."""
+    text = "" if val is None else str(val)
+    stripped = text.lstrip()
+    dangerous = ("=", "+", "-", "@", "\t", "\r", "\n")
+    if text and (text[0] in dangerous or (stripped and stripped[0] in dangerous)):
+        return f"'{text}"
+    return text
+
+
 class ComplianceReportGenerator:
     """Generates, signs, verifies, and exports auditor-ready compliance evidence bundles."""
 
@@ -749,6 +759,223 @@ class ComplianceReportGenerator:
             "hmac_verified": hmac_ok,
             "reason": "Cryptographic SHA-256 evidence bundle integrity verified",
         }
+
+    def export_forensics_package(
+        self,
+        *,
+        from_utc: Optional[str] = None,
+        to_utc: Optional[str] = None,
+        ou_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        action: Optional[str] = None,
+        export_format: str = "bundle",
+        limit: int = 5000,
+    ) -> Dict[str, Any]:
+        """Build a DPO-ready PDPA B.E. 2562 Section 37(4) 72-hour breach forensic package."""
+        fmt = (export_format or "bundle").strip().lower()
+        if fmt not in ("json", "csv", "bundle"):
+            raise ValueError("format must be one of: json, csv, bundle")
+
+        now = _utc_now()
+        ict_tz = timezone(timedelta(hours=7))
+        if hasattr(self.store, "query_traffic_logs"):
+            rows = self.store.query_traffic_logs(
+                start_utc=from_utc,
+                end_utc=to_utc,
+                ou_id=ou_id,
+                user_id=user_id,
+                action=action,
+                limit=max(1, min(10000, int(limit))),
+                asc=True,
+            )
+        else:
+            all_rows = self.store.list_traffic_logs(limit=max(1, min(10000, int(limit))), asc=True)
+            rows = [
+                r
+                for r in all_rows
+                if (not from_utc or str(r.get("timestamp_utc", "")) >= from_utc)
+                and (not to_utc or str(r.get("timestamp_utc", "")) <= to_utc)
+                and (not ou_id or str(r.get("ou_id", "")) == ou_id)
+                and (not user_id or str(r.get("user_id", "")) == user_id)
+                and (not action or str(r.get("action", "")) == action)
+            ]
+
+        chain_proof = self.audit.verify_chain(limit=10000)
+
+        affected_ous: set[str] = set()
+        affected_users: set[str] = set()
+        pii_totals: Counter[str] = Counter()
+        providers: set[str] = set()
+        regions: set[str] = set()
+        model_versions: set[str] = set()
+        doc_ids: set[str] = set()
+        cross_border_events = 0
+        events_out: List[Dict[str, Any]] = []
+
+        for r in rows:
+            meta = dict(r.get("metadata") or {})
+            ev_ou = str(r.get("ou_id") or "")
+            ev_user = str(r.get("user_id") or "")
+            ev_prov = str(r.get("provider") or "")
+            ev_region = str(meta.get("provider_region") or "")
+            ev_model_ver = str(meta.get("resolved_model_version") or r.get("model") or "")
+            ev_cb = bool(meta.get("cross_border_transfer", False))
+            ev_docs = [str(d) for d in (meta.get("retrieved_doc_ids") or []) if d]
+
+            if ev_ou:
+                affected_ous.add(ev_ou)
+            if ev_user:
+                affected_users.add(ev_user)
+            if ev_prov:
+                providers.add(ev_prov)
+            if ev_region:
+                regions.add(ev_region)
+            if ev_model_ver:
+                model_versions.add(ev_model_ver)
+            for d in ev_docs:
+                doc_ids.add(d)
+            if ev_cb:
+                cross_border_events += 1
+            for p_item in (r.get("pii_summary") or []):
+                if isinstance(p_item, dict):
+                    cat = str(p_item.get("category") or "UNKNOWN")
+                    pii_totals[cat] += int(p_item.get("count", 1))
+
+            events_out.append(
+                {
+                    "seq": r.get("seq"),
+                    "event_id": r.get("event_id"),
+                    "timestamp_utc": r.get("timestamp_utc"),
+                    "timestamp_ict": r.get("timestamp_ict"),
+                    "ou_id": ev_ou,
+                    "user_id": ev_user,
+                    "key_prefix": r.get("key_prefix"),
+                    "source_ip": r.get("source_ip"),
+                    "endpoint": r.get("endpoint"),
+                    "action": r.get("action"),
+                    "statutes": list(r.get("statutes") or []),
+                    "pii_summary": [
+                        {
+                            "category": str(p.get("category", "UNKNOWN")),
+                            "action": str(p.get("action", "")),
+                            "count": int(p.get("count", 1)),
+                        }
+                        for p in (r.get("pii_summary") or [])
+                        if isinstance(p, dict)
+                    ],
+                    "provider": ev_prov,
+                    "model": r.get("model"),
+                    "resolved_model_version": ev_model_ver,
+                    "system_fingerprint": str(meta.get("system_fingerprint") or ""),
+                    "provider_region": ev_region,
+                    "cross_border_transfer": ev_cb,
+                    "retrieved_doc_ids": ev_docs,
+                    "prompt_sha256": str(meta.get("prompt_sha256") or ""),
+                    "masked_prompt_excerpt": str(meta.get("masked_prompt_excerpt") or ""),
+                    "output_sha256": str(meta.get("output_sha256") or ""),
+                    "masked_output_excerpt": str(meta.get("masked_output_excerpt") or ""),
+                    "legal_hold": bool(r.get("legal_hold", False)),
+                    "retention_until": r.get("retention_until"),
+                    "record_hash": r.get("record_hash"),
+                }
+            )
+
+        package: Dict[str, Any] = {
+            "pdpa_section_37_4_notice": {
+                "statute": "Thailand PDPA B.E. 2562 Section 37(4) — 72-Hour Breach Notification Readiness",
+                "notification_deadline_hours": 72,
+                "gateway_version": __version__,
+                "generated_at_utc": now.isoformat(),
+                "generated_at_ict": now.astimezone(ict_tz).isoformat(),
+                "filters": {
+                    "from_utc": from_utc,
+                    "to_utc": to_utc,
+                    "ou_id": ou_id,
+                    "user_id": user_id,
+                    "action": action,
+                },
+            },
+            "chain_verification": chain_proof,
+            "breach_scope_summary": {
+                "total_events": len(events_out),
+                "affected_ous": sorted(affected_ous),
+                "affected_users": sorted(affected_users),
+                "pii_summary_totals": dict(sorted(pii_totals.items())),
+                "external_providers": sorted(providers),
+                "provider_regions": sorted(regions),
+                "cross_border_transfer_events": cross_border_events,
+                "resolved_model_versions": sorted(model_versions),
+                "retrieved_doc_ids": sorted(doc_ids),
+            },
+            "events": events_out,
+        }
+        if fmt == "bundle":
+            digest = _canonical_sha256(package)
+            secret = (
+                os.getenv("REPORT_SIGNING_SECRET", "").strip()
+                or os.getenv("COMPLIANCE_REPORT_SIGNING_SECRET", "").strip()
+            )
+            package["bundle_sha256"] = digest
+            package["hmac_sha256"] = _sign_report_hmac(digest, secret)
+        return package
+
+    @staticmethod
+    def render_forensics_csv(package: Dict[str, Any]) -> str:
+        """Render PDPA Sec. 37(4) forensic events as CSV with formula-injection neutralization."""
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "event_id",
+                "timestamp_utc",
+                "timestamp_ict",
+                "ou_id",
+                "user_id",
+                "endpoint",
+                "action",
+                "statutes",
+                "provider",
+                "model",
+                "resolved_model_version",
+                "system_fingerprint",
+                "provider_region",
+                "cross_border_transfer",
+                "retrieved_doc_ids",
+                "prompt_sha256",
+                "masked_prompt_excerpt",
+                "output_sha256",
+                "masked_output_excerpt",
+                "legal_hold",
+                "record_hash",
+            ]
+        )
+        for ev in package.get("events") or []:
+            writer.writerow(
+                [
+                    _csv_safe(ev.get("event_id", "")),
+                    _csv_safe(ev.get("timestamp_utc", "")),
+                    _csv_safe(ev.get("timestamp_ict", "")),
+                    _csv_safe(ev.get("ou_id", "")),
+                    _csv_safe(ev.get("user_id", "")),
+                    _csv_safe(ev.get("endpoint", "")),
+                    _csv_safe(ev.get("action", "")),
+                    _csv_safe(",".join(ev.get("statutes") or [])),
+                    _csv_safe(ev.get("provider", "")),
+                    _csv_safe(ev.get("model", "")),
+                    _csv_safe(ev.get("resolved_model_version", "")),
+                    _csv_safe(ev.get("system_fingerprint", "")),
+                    _csv_safe(ev.get("provider_region", "")),
+                    _csv_safe(ev.get("cross_border_transfer", False)),
+                    _csv_safe(",".join(ev.get("retrieved_doc_ids") or [])),
+                    _csv_safe(ev.get("prompt_sha256", "")),
+                    _csv_safe(ev.get("masked_prompt_excerpt", "")),
+                    _csv_safe(ev.get("output_sha256", "")),
+                    _csv_safe(ev.get("masked_output_excerpt", "")),
+                    _csv_safe(ev.get("legal_hold", False)),
+                    _csv_safe(ev.get("record_hash", "")),
+                ]
+            )
+        return buf.getvalue()
 
     def get_dashboard_snapshot(
         self,

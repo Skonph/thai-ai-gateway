@@ -142,11 +142,22 @@ docker build --pull -t thai-ai-gateway:latest . && \
 docker run --rm -p 8000:8000 --env-file .env --name thai-ai-gateway thai-ai-gateway:latest
 ```
 
-**Option B — Docker Compose:**
+### Option B — Docker Compose (Local or SME No-VPN TLS 1.3)
 ```bash
 cp -n .env.example .env
 docker compose up --build
+# SME No-VPN public-internet deployment (Caddy TLS 1.3 + HSTS + optional mTLS):
+# See deploy/sme-novpn/README.md
+GATEWAY_DOMAIN=gateway.yourdomain.com docker compose --profile sme-tls up -d --build
 ```
+- **PDPA Sec. 37(4) & SME No-VPN Environment Variables (v1.7.0, opt-in safe defaults):**
+  - `FORENSIC_VAULT_ENABLED=false` — enable AES-256-GCM / KMS encrypted vault (fail-closed if enabled without key)
+  - `FORENSIC_MASTER_KEY` (32-byte base64 or 64-char hex) or `FORENSIC_KMS_KEY_ID` (AWS KMS CMK ARN/ID)
+  - `AUDIT_S3_KMS_KEY_ID` — optional KMS key for S3 WORM uploads (defaults to `AES256` SSE)
+  - `REPORT_SIGNING_SECRET` / `COMPLIANCE_REPORT_SIGNING_SECRET` — optional HMAC-SHA256 signing for `/v1/admin/forensics/export?format=bundle`
+  - `GATEWAY_REQUIRE_HMAC_SIGNATURE=false`, `GATEWAY_HMAC_SECRET`, `GATEWAY_HMAC_MAX_SKEW_SECONDS=300`, `GATEWAY_HMAC_MAX_BODY_BYTES=5242880` — inbound HMAC anti-replay guard (`X-TrustFlow-Timestamp` + `X-TrustFlow-Signature` over `timestamp.METHOD.path[?query].body_sha256`)
+  - `GATEWAY_REQUIRE_MTLS_HEADER=false`, `GATEWAY_MTLS_ALLOWED_SUBJECTS`, `GATEWAY_MTLS_ALLOWED_FINGERPRINTS` — reverse-proxy mTLS client-cert header guard
+  - `GATEWAY_ENFORCE_HTTPS_OUTBOUND=false` — reject plaintext `http://` outbound calls to non-loopback hosts
 - Interactive Admin & Governance Console: `http://localhost:8000/`
 - Swagger OpenAPI Docs: `http://localhost:8000/docs`
 - Default demo virtual key (local non-prod): `tgw_live_demo0001_localdevonly`

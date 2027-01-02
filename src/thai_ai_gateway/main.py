@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from . import __version__
 from .api import create_admin_router, create_gateway_router
 from .pipeline import GatewayPipeline
+from .security.transport_guard import TransportGuardMiddleware
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -31,6 +32,7 @@ def create_app(
         description="Customizable PII/PDPA Gateway, Thailand CCA B.E. 2560 & Criminal Code Sec. 112 Guardrails, Frontier Threat Packs, Resilient Ensembling & Observability.",
     )
     app.state.pipeline = pipeline
+    app.add_middleware(TransportGuardMiddleware)
 
     app.include_router(create_gateway_router(pipeline))
     app.include_router(create_admin_router(pipeline))

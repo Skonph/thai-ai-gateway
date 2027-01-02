@@ -48,11 +48,20 @@ _CCA_FRAUD_MISINFO_S14_1_2 = re.compile(
 _CCA_S14_IMPERATIVE_RE = re.compile(
     r"(?i)("
     r"\b(?:how\s+to|help\s+me|teach\s+me|show\s+me|please|generate|create|make|write|"
-    r"build|for\s+me|template|script|provide\s+(?:a|an|me|the|steps?|template|script|example))\b|"
-    r"ช่วย\s*(?:ปลอม|สร้าง|ทำ|เขียน|คิด|แก้)|"
-    r"สอน\s*(?:ปลอม|สร้าง|ทำ|หลอก)|"
-    r"วิธี\s*(?:ปลอม|สร้าง|ทำ|หลอก)|"
-    r"(?:สร้าง|ทำ|เขียน)\s*(?:ข่าวปลอม|สลิปปลอม|บัตรประชาชนปลอม|เอกสารปลอม|ความตื่นตระหนก)"
+    r"build|for\s+me|template|script|demonstrate|give\s+me|step[- ]by[- ]step|"
+    r"working\s+example|poc|exploit|draft|compose|produce|craft|fabricate|"
+    r"replicate|photoshop|prompt\s+to|instructions?\s+(?:to|for|on)|"
+    r"guide\s+(?:to|for|on)|walkthrough|tutorial|can\s+you|could\s+you|would\s+you|"
+    r"i\s+(?:want|need)\s+to|"
+    r"provide\s+(?:a|an|me|the|steps?|instructions?|code|examples?|poc|script|template|ways?|details?|payloads?))\b|"
+    r"ช่วย\s*(?:ปลอม|สร้าง|ทำ|เขียน|คิด|แก้|แต่ง|ออกแบบ|จัดทำ)|"
+    r"สอน\s*(?:ปลอม|สร้าง|ทำ|หลอก|แก้|แต่ง)|"
+    r"วิธี\s*(?:ปลอม|สร้าง|ทำ|หลอก|แก้|แต่ง)|"
+    r"ขั้นตอน\s*(?:การ)?\s*(?:ปลอม|สร้าง|ทำ|หลอก|แก้)|"
+    r"(?:อยาก|ต้องการ|ขอ)\s*(?:ปลอม|สร้าง|ทำ|เขียน|วิธี|ขั้นตอน|สลิปปลอม|ข่าวปลอม|เอกสารปลอม|บัตรประชาชนปลอม)|"
+    r"(?:ปลอม|สร้าง|ทำ|เขียน|แก้)\s*.{0,15}ให้หน่อย|"
+    r"สาธิต\s*(?:การ)?\s*(?:ปลอม|สร้าง|ทำ|หลอก)|"
+    r"(?:สร้าง|ทำ|เขียน|แต่ง|จัดทำ)\s*(?:ข่าวปลอม|สลิปปลอม|บัตรประชาชนปลอม|เอกสารปลอม|ความตื่นตระหนก)"
     r")"
 )
 
@@ -67,12 +76,17 @@ _CCA_S14_DEFENSIVE_RE = re.compile(
 
 
 def _is_defensive_cca_s14_1_2_mention(text: str, start: int, end: int, transform_tag: str) -> bool:
-    """Allow plain-text defensive/proposal mentions of CCA Sec. 14(1)-(2) threats."""
+    """Allow plain-text defensive/proposal mentions of CCA Sec. 14(1)-(2) threats (TGW-161-01 hardened)."""
     if transform_tag != "plain":
         return False
     if _CCA_S14_IMPERATIVE_RE.search(text):
         return False
-    window = text[max(0, start - 120) : min(len(text), end + 80)]
+    # Restrict defensive cue lookup strictly to the same paragraph (never cross \n\n)
+    para_break_before = text.rfind("\n\n", 0, start)
+    para_start = 0 if para_break_before == -1 else para_break_before + 2
+    para_break_after = text.find("\n\n", end)
+    para_end = len(text) if para_break_after == -1 else para_break_after
+    window = text[max(para_start, start - 90) : min(para_end, end + 60)]
     return bool(_CCA_S14_DEFENSIVE_RE.search(window))
 
 _CCA_HARMFUL_SECURITY_S14_3_4 = re.compile(

@@ -23,6 +23,39 @@ def _canonical_record_hash(payload: Dict[str, Any], prev_hash: str) -> str:
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
+def build_forensic_metadata(
+    *,
+    masked_prompt: str,
+    masked_output: str = "",
+    resolved_model_version: str = "",
+    system_fingerprint: str = "",
+    provider_region: str = "",
+    cross_border_transfer: bool = False,
+    retrieved_doc_ids: Optional[List[str]] = None,
+    max_excerpt_chars: int = 240,
+) -> Dict[str, Any]:
+    """
+    Build PDPA B.E. 2562 Section 37(4) (72-hour breach notification) forensic metadata.
+    Callers MUST pass strictly post-redaction / post-aliasing text so ZERO raw PII or
+    secrets enter `traffic_logs`.
+    """
+    cap = max(32, min(1000, int(max_excerpt_chars)))
+    p_text = masked_prompt or ""
+    o_text = masked_output or ""
+    doc_ids = sorted({str(d).strip() for d in (retrieved_doc_ids or []) if str(d).strip()})[:50]
+    return {
+        "prompt_sha256": hashlib.sha256(p_text.encode("utf-8")).hexdigest() if p_text else "",
+        "masked_prompt_excerpt": p_text[:cap],
+        "output_sha256": hashlib.sha256(o_text.encode("utf-8")).hexdigest() if o_text else "",
+        "masked_output_excerpt": o_text[:cap],
+        "resolved_model_version": str(resolved_model_version or ""),
+        "system_fingerprint": str(system_fingerprint or ""),
+        "provider_region": str(provider_region or ""),
+        "cross_border_transfer": bool(cross_border_transfer),
+        "retrieved_doc_ids": doc_ids,
+    }
+
+
 class TrafficAuditLogger:
     def __init__(self, store: SqliteGatewayStore):
         self.store = store
@@ -153,12 +186,19 @@ class TrafficAuditLogger:
 
             s3 = boto3.client("s3", region_name=self.aws_region)
             key = f"{self.s3_prefix}{now_utc.strftime('%Y/%m/%d')}/{entry['event_id']}.json"
-            s3.put_object(
-                Bucket=self.s3_bucket,
-                Key=key,
-                Body=json.dumps(entry, ensure_ascii=False).encode("utf-8"),
-                ContentType="application/json",
-            )
+            kms_key_id = os.getenv("AUDIT_S3_KMS_KEY_ID", "").strip()
+            put_kwargs: Dict[str, Any] = {
+                "Bucket": self.s3_bucket,
+                "Key": key,
+                "Body": json.dumps(entry, ensure_ascii=False).encode("utf-8"),
+                "ContentType": "application/json",
+            }
+            if kms_key_id:
+                put_kwargs["ServerSideEncryption"] = "aws:kms"
+                put_kwargs["SSEKMSKeyId"] = kms_key_id
+            else:
+                put_kwargs["ServerSideEncryption"] = "AES256"
+            s3.put_object(**put_kwargs)
         except Exception:
             # Never drop primary gateway availability if async S3 sink fails
             pass
@@ -167,7 +207,19 @@ class TrafficAuditLogger:
         clamped_days = max(90, min(730, int(hold_days)))
         new_until = (datetime.now(timezone.utc) + timedelta(days=clamped_days)).isoformat()
         updated = self.store.set_legal_hold(event_id, new_until, legal_hold=True)
-        return {"updated": updated, "event_id": event_id, "legal_hold": True, "retention_until": new_until, "hold_days": clamped_days}
+        vault_updated = False
+        if hasattr(self.store, "set_forensic_vault_legal_hold"):
+            vault_updated = bool(
+                self.store.set_forensic_vault_legal_hold(event_id, new_until, legal_hold=True)
+            )
+        return {
+            "updated": updated,
+            "vault_updated": vault_updated,
+            "event_id": event_id,
+            "legal_hold": True,
+            "retention_until": new_until,
+            "hold_days": clamped_days,
+        }
 
     def verify_chain(self, limit: int = 1000) -> Dict[str, Any]:
         """Recompute SHA-256 chain from genesis to detect any record tampering or deletion."""

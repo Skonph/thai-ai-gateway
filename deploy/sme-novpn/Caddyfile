@@ -1,0 +1,40 @@
+# Thai AI Gateway — SME No-VPN Public-Internet TLS 1.3 Reverse Proxy (Caddy)
+# Usage:
+#   GATEWAY_DOMAIN=gateway.example.com docker compose --profile sme-tls up -d
+#
+# Enforces:
+#   - Automatic Let's Encrypt certificates
+#   - TLS 1.3 preferred / TLS 1.2 minimum (AEAD ciphers)
+#   - Strict HSTS (2 years, includeSubDomains, preload)
+#   - Automatic HTTP -> HTTPS redirect (rejects plaintext HTTP API traffic)
+#   - Optional mTLS client-certificate verification (uncomment below)
+
+{$GATEWAY_DOMAIN:localhost} {
+	tls {
+		protocols tls1.2 tls1.3
+		# Optional mTLS for zero-VPN app-to-gateway authentication:
+		# client_auth {
+		# 	mode require_and_verify
+		# 	trusted_ca_cert_file /etc/caddy/certs/client-ca.pem
+		# }
+	}
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy thai-ai-gateway:8000 {
+		# Strip spoofable mTLS headers from external clients unless set by Caddy
+		header_up -X-Client-Cert-Verified
+		header_up -X-Client-Cert-Subject
+		header_up -X-Client-Cert-Fingerprint
+		# When client_auth above is enabled, also set:
+		# header_up X-Client-Cert-Verified "SUCCESS"
+		# header_up X-Client-Cert-Subject "{http.request.tls.client.subject}"
+		# header_up X-Client-Cert-Fingerprint "{http.request.tls.client.fingerprint}"
+	}
+}

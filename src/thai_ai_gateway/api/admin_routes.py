@@ -817,6 +817,37 @@ def create_admin_router(pipeline: GatewayPipeline) -> APIRouter:
             "effective": resolve_effective_privacy_egress(stored),
         }
 
+    # --- PDPA Section 37(4) 72-Hour Breach Forensic Export ---
+    @router.get("/forensics/export")
+    def export_forensics(
+        from_utc: Optional[str] = None,
+        to_utc: Optional[str] = None,
+        ou_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        action: Optional[str] = None,
+        format: str = "bundle",
+    ) -> Any:
+        fmt = (format or "bundle").strip().lower()
+        try:
+            pkg = pipeline.compliance_reports.export_forensics_package(
+                from_utc=from_utc,
+                to_utc=to_utc,
+                ou_id=ou_id,
+                user_id=user_id,
+                action=action,
+                export_format=fmt,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if fmt == "csv":
+            csv_text = ComplianceReportGenerator.render_forensics_csv(pkg)
+            return PlainTextResponse(
+                content=csv_text,
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="pdpa-sec37-4-forensics.csv"'},
+            )
+        return pkg
+
     @router.put("/policy/privacy-egress")
     def update_privacy_egress_policy(body: PrivacyEgressPolicyIn) -> Dict[str, Any]:
         saved = pipeline.store.set_policy("privacy_egress", body.model_dump())

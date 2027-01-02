@@ -13,7 +13,9 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import os
 import random
+import ssl
 import threading
 import time
 import urllib.error
@@ -37,6 +39,28 @@ _ASYNC_CLIENTS_LOCK = threading.Lock()
 _ASYNC_CLIENTS: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
 
 
+def create_strict_ssl_context() -> ssl.SSLContext:
+    """Create a strict TLS 1.2+ verifying SSLContext (CERT_REQUIRED, check_hostname=True)."""
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    return ctx
+
+
+_STRICT_SSL_CONTEXT = create_strict_ssl_context()
+
+
+def _is_loopback_host(host: str) -> bool:
+    norm = (host or "").strip().lower()
+    if norm == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(norm).is_loopback
+    except ValueError:
+        return False
+
+
 def validate_http_url(url: str, *, allow_private_ips: bool = True) -> str:
     """Reject non-HTTP(S) URL schemes and cloud link-local metadata endpoints (SSRF defense)."""
     cleaned = (url or "").strip()
@@ -46,6 +70,13 @@ def validate_http_url(url: str, *, allow_private_ips: bool = True) -> str:
     host = (parsed.hostname or "").strip().lower()
     if not host:
         raise ValueError("Outbound HTTP URL must include a valid hostname")
+    enforce_https = os.getenv("GATEWAY_ENFORCE_HTTPS_OUTBOUND", "false").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if enforce_https and parsed.scheme == "http" and not _is_loopback_host(host):
+        raise ValueError(f"Plaintext HTTP outbound blocked by GATEWAY_ENFORCE_HTTPS_OUTBOUND: {host!r}")
     if host in ("metadata.google.internal", "169.254.169.254"):
         raise ValueError(f"Blocked cloud metadata endpoint: {host!r}")
     try:
@@ -74,6 +105,7 @@ def _get_sync_httpx_client() -> Any:
                     limits=httpx.Limits(max_connections=100, max_keepalive_connections=32),
                     timeout=httpx.Timeout(connect=5.0, read=30.0, write=10.0, pool=5.0),
                     follow_redirects=False,
+                    verify=_STRICT_SSL_CONTEXT,
                 )
     return _SYNC_CLIENT
 
@@ -87,6 +119,7 @@ def _get_async_httpx_client() -> Any:
                 limits=httpx.Limits(max_connections=200, max_keepalive_connections=64),
                 timeout=httpx.Timeout(connect=5.0, read=30.0, write=10.0, pool=5.0),
                 follow_redirects=False,
+                verify=_STRICT_SSL_CONTEXT,
             )
             _ASYNC_CLIENTS[loop] = client
         return client
@@ -126,7 +159,10 @@ def post_json_sync(
                 headers=hdrs,
                 method="POST",
             )
-            opener = urllib.request.build_opener(_NoRedirectHandler())
+            opener = urllib.request.build_opener(
+                _NoRedirectHandler(),
+                urllib.request.HTTPSHandler(context=_STRICT_SSL_CONTEXT),
+            )
             with opener.open(req, timeout=timeout_s) as resp:  # nosec B310
                 return dict(json.loads(resp.read().decode("utf-8")))
         except urllib.error.HTTPError as exc:

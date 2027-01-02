@@ -14,7 +14,8 @@ import time
 import uuid
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
-from .audit.traffic_logger import TrafficAuditLogger
+from .audit.forensic_vault import ForensicVault
+from .audit.traffic_logger import TrafficAuditLogger, build_forensic_metadata
 from .compliance.remediation import PolicyRemediationEngine
 from .compliance.reporting import ComplianceReportGenerator
 from .config import is_mcp_simulation_allowed
@@ -76,6 +77,7 @@ class GatewayPipeline:
             cache=semantic_cache if semantic_cache is not None else create_semantic_cache()
         )
         self.audit = TrafficAuditLogger(store=self.store)
+        self.forensic_vault = ForensicVault()
         if threat_packs is not None:
             self.threat_packs = threat_packs
         else:
@@ -116,6 +118,96 @@ class GatewayPipeline:
         self.monitor.value_engine = self.value_engine
         self.quality_gate = QualityGate()
         self.input_quality = InputQualityEngine()
+
+    _STRICT_FORENSIC_ENTITIES = (
+        "THAI_NATIONAL_ID",
+        "THAI_MOBILE",
+        "EMAIL",
+        "CREDIT_CARD",
+        "THAI_BANK_ACCOUNT",
+        "PASSPORT_NO",
+        "AWS_ACCESS_KEY",
+        "API_SECRET_TOKEN",
+        "PRIVATE_KEY_BLOCK",
+    )
+
+    def _strict_mask_forensic_text(
+        self,
+        text: str,
+        custom_pii: Optional[List[Dict[str, Any]]] = None,
+        aliases: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """Apply mandatory mask_full across all PII/secret detectors + entity aliases for zero-PII logs/vault."""
+        if not text:
+            return ""
+        strict_pol = {
+            "entities": {
+                ent: {"enabled": True, "action": "mask_full", "residency_pin": True}
+                for ent in self._STRICT_FORENSIC_ENTITIES
+            }
+        }
+        strict_custom = [{**r, "action": "mask_full"} for r in (custom_pii or [])]
+        masked = scan_and_protect_pii(str(text), strict_pol, strict_custom).transformed_text
+        if aliases:
+            masked = apply_entity_aliases(masked, aliases).transformed_text
+        return masked
+
+    @staticmethod
+    def _extract_retrieved_doc_ids(rag_chunks: Optional[List[Dict[str, Any]]]) -> List[str]:
+        ids: List[str] = []
+        for ch in rag_chunks or []:
+            if isinstance(ch, dict):
+                val = str(ch.get("doc_id") or ch.get("source") or "").strip()
+                if val:
+                    ids.append(val)
+        return sorted(set(ids))[:50]
+
+    def _prepare_and_store_forensic(
+        self,
+        *,
+        event_id: str,
+        ou_id: str,
+        user_id: str,
+        raw_prompt: str,
+        raw_output: str = "",
+        resolved_model_version: str = "",
+        system_fingerprint: str = "",
+        provider_region: str = "",
+        cross_border_transfer: bool = False,
+        rag_chunks: Optional[List[Dict[str, Any]]] = None,
+        custom_pii: Optional[List[Dict[str, Any]]] = None,
+        aliases: Optional[List[Dict[str, Any]]] = None,
+        retention_days: int = 90,
+        persist_vault: bool = True,
+    ) -> Dict[str, Any]:
+        # Always mask against ALL enabled entity aliases in forensic logs/vault so a
+        # client name belonging to another OU can never appear verbatim in shared audit excerpts.
+        all_aliases = self.store.list_entity_aliases(enabled_only=True)
+        merged_aliases = all_aliases if all_aliases else aliases
+        masked_prompt = self._strict_mask_forensic_text(raw_prompt, custom_pii=custom_pii, aliases=merged_aliases)
+        masked_output = self._strict_mask_forensic_text(raw_output, custom_pii=custom_pii, aliases=merged_aliases)
+        doc_ids = self._extract_retrieved_doc_ids(rag_chunks)
+        fmeta = build_forensic_metadata(
+            masked_prompt=masked_prompt,
+            masked_output=masked_output,
+            resolved_model_version=resolved_model_version,
+            system_fingerprint=system_fingerprint,
+            provider_region=provider_region,
+            cross_border_transfer=cross_border_transfer,
+            retrieved_doc_ids=doc_ids,
+        )
+        if persist_vault and self.forensic_vault.enabled:
+            self.forensic_vault.store_turn(
+                self.store,
+                event_id=event_id,
+                ou_id=ou_id,
+                user_id=user_id,
+                masked_prompt=masked_prompt,
+                masked_output=masked_output,
+                forensic_meta=fmeta,
+                retention_days=retention_days,
+            )
+        return fmeta
 
     @staticmethod
     def _sanitize_function_name(
@@ -220,11 +312,27 @@ class GatewayPipeline:
             )
 
         # 2. Pre-flight Quota & RPM Rate Limit (User + OU)
+        raw_prompt_join = "\n".join(str(m.get("content", "")) for m in messages if m.get("content"))
         quota_res = self.broker.check_preflight_quota(ctx, requested_model=requested_model, estimated_prompt_tokens=est_input_tokens)
         if not quota_res.allowed:
             latency_ms = round((time.perf_counter() - t0) * 1000, 2)
             q_action = "QUOTA_EXCEEDED" if quota_res.status_code == 429 else "FORBIDDEN"
             q_statutes = ["FINOPS_QUOTA" if quota_res.status_code == 429 else "MODEL_POLICY"]
+            q_custom_pii = self.store.list_custom_pii_rules(enabled_only=True)
+            q_aliases = self.store.list_entity_aliases(ou_id=ou_id, enabled_only=True, include_global=True)
+            q_forensic = self._prepare_and_store_forensic(
+                event_id=turn_event_id,
+                ou_id=ou_id,
+                user_id=user_id,
+                raw_prompt=raw_prompt_join,
+                resolved_model_version=requested_model,
+                provider_region="local",
+                cross_border_transfer=False,
+                rag_chunks=rag_chunks,
+                custom_pii=q_custom_pii,
+                aliases=q_aliases,
+                retention_days=retention_days,
+            )
             evt = self.audit.log_event(
                 user_id=user_id,
                 ou_id=ou_id,
@@ -241,6 +349,8 @@ class GatewayPipeline:
                 cost_usd=0.0,
                 latency_ms=latency_ms,
                 retention_days=retention_days,
+                metadata=q_forensic,
+                event_id=turn_event_id,
             )
             self.remediation.handle_violation(
                 event=evt,
@@ -274,6 +384,21 @@ class GatewayPipeline:
         if pre["td_prompt_blocked"]:
             latency_ms = round((time.perf_counter() - t0) * 1000, 2)
             td_reason = f"Blocked under CCA B.E. 2560 Section 15 Notice & Takedown ({', '.join(td_ids)})"
+            td_custom_pii = self.store.list_custom_pii_rules(enabled_only=True)
+            td_aliases = self.store.list_entity_aliases(ou_id=ou_id, enabled_only=True, include_global=True)
+            td_forensic = self._prepare_and_store_forensic(
+                event_id=turn_event_id,
+                ou_id=ou_id,
+                user_id=user_id,
+                raw_prompt=raw_prompt_join,
+                resolved_model_version="guardrail-v1",
+                provider_region="local",
+                cross_border_transfer=False,
+                rag_chunks=rag_chunks,
+                custom_pii=td_custom_pii,
+                aliases=td_aliases,
+                retention_days=retention_days,
+            )
             evt = self.audit.log_event(
                 user_id=user_id,
                 ou_id=ou_id,
@@ -290,6 +415,8 @@ class GatewayPipeline:
                 cost_usd=0.0,
                 latency_ms=latency_ms,
                 retention_days=retention_days,
+                metadata=td_forensic,
+                event_id=turn_event_id,
             )
             rem = self.remediation.handle_violation(
                 event=evt,
@@ -334,6 +461,24 @@ class GatewayPipeline:
             )
             blk_reason = "; ".join(reasons)
             latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+            bc_custom_pii = self.store.list_custom_pii_rules(enabled_only=True)
+            bc_aliases = self.store.list_entity_aliases(ou_id=ou_id, enabled_only=True, include_global=True)
+            bc_meta = dict(threat_res.audit_metadata())
+            bc_meta.update(
+                self._prepare_and_store_forensic(
+                    event_id=turn_event_id,
+                    ou_id=ou_id,
+                    user_id=user_id,
+                    raw_prompt=raw_prompt_join,
+                    resolved_model_version="guardrail-v1",
+                    provider_region="local",
+                    cross_border_transfer=False,
+                    rag_chunks=safe_rag_chunks,
+                    custom_pii=bc_custom_pii,
+                    aliases=bc_aliases,
+                    retention_days=retention_days,
+                )
+            )
             evt = self.audit.log_event(
                 user_id=user_id,
                 ou_id=ou_id,
@@ -350,7 +495,8 @@ class GatewayPipeline:
                 cost_usd=0.0,
                 latency_ms=latency_ms,
                 retention_days=retention_days,
-                metadata=threat_res.audit_metadata(),
+                metadata=bc_meta,
+                event_id=turn_event_id,
             )
             rem = self.remediation.handle_violation(
                 event=evt,
@@ -424,6 +570,20 @@ class GatewayPipeline:
             dedup_reasons = sorted(set(pii_block_reasons))
             pii_reason = f"Request blocked by PII/PDPA policy: {', '.join(dedup_reasons)}"
             latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+            bp_aliases = self.store.list_entity_aliases(ou_id=ou_id, enabled_only=True, include_global=True)
+            bp_forensic = self._prepare_and_store_forensic(
+                event_id=turn_event_id,
+                ou_id=ou_id,
+                user_id=user_id,
+                raw_prompt=raw_prompt_join,
+                resolved_model_version="dlp-v1",
+                provider_region="local",
+                cross_border_transfer=False,
+                rag_chunks=safe_rag_chunks,
+                custom_pii=custom_pii,
+                aliases=bp_aliases,
+                retention_days=retention_days,
+            )
             evt = self.audit.log_event(
                 user_id=user_id,
                 ou_id=ou_id,
@@ -440,6 +600,8 @@ class GatewayPipeline:
                 cost_usd=0.0,
                 latency_ms=latency_ms,
                 retention_days=retention_days,
+                metadata=bp_forensic,
+                event_id=turn_event_id,
             )
             rem = self.remediation.handle_violation(
                 event=evt,
@@ -678,6 +840,24 @@ class GatewayPipeline:
                     "hits": [h.to_dict() for h in out_threat.hits],
                 }
                 latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+                bo_meta = dict(out_threat.audit_metadata())
+                bo_meta.update(
+                    self._prepare_and_store_forensic(
+                        event_id=turn_event_id,
+                        ou_id=ou_id,
+                        user_id=user_id,
+                        raw_prompt=raw_prompt_join,
+                        raw_output="[OUTPUT_SUPPRESSED_BY_COMPLIANCE_GUARD]",
+                        resolved_model_version=prov_res.resolved_model_version or prov_res.model,
+                        system_fingerprint=prov_res.system_fingerprint,
+                        provider_region=prov_res.provider_region,
+                        cross_border_transfer=prov_res.cross_border_transfer,
+                        rag_chunks=opt_report.optimized_rag_chunks,
+                        custom_pii=custom_pii,
+                        aliases=active_aliases,
+                        retention_days=retention_days,
+                    )
+                )
                 evt = self.audit.log_event(
                     user_id=user_id,
                     ou_id=ou_id,
@@ -694,7 +874,8 @@ class GatewayPipeline:
                     cost_usd=0.0,
                     latency_ms=latency_ms,
                     retention_days=retention_days,
-                    metadata=out_threat.audit_metadata(),
+                    metadata=bo_meta,
+                    event_id=turn_event_id,
                 )
                 rem = self.remediation.handle_violation(
                     event=evt,
@@ -1026,6 +1207,23 @@ class GatewayPipeline:
 
         evt_metadata["input_quality"] = input_quality_report
         evt_metadata["function_name"] = effective_function
+        evt_metadata.update(
+            self._prepare_and_store_forensic(
+                event_id=turn_event_id,
+                ou_id=ou_id,
+                user_id=user_id,
+                raw_prompt=raw_prompt_join,
+                raw_output=answer,
+                resolved_model_version=model_used if cache_hit else (prov_res.resolved_model_version or model_used),
+                system_fingerprint="cache_hit" if cache_hit else prov_res.system_fingerprint,
+                provider_region="local-cache" if cache_hit else prov_res.provider_region,
+                cross_border_transfer=False if cache_hit else prov_res.cross_border_transfer,
+                rag_chunks=opt_report.optimized_rag_chunks,
+                custom_pii=custom_pii,
+                aliases=active_aliases,
+                retention_days=retention_days,
+            )
+        )
         evt = self.audit.log_event(
             user_id=user_id,
             ou_id=ou_id,
@@ -1541,6 +1739,30 @@ class GatewayPipeline:
                 cache_hit=False,
             )
             action = "BLOCKED_OUTPUT_COMPLIANCE" if halted else "ALLOWED"
+            stream_event_id = f"evt-{uuid.uuid4().hex[:16]}"
+            stream_meta: Dict[str, Any] = {
+                "stream": True,
+                "halted_mid_stream": halted,
+                "block_reason": block_reason,
+                "input_quality": stream_iq_report,
+            }
+            stream_meta.update(
+                self._prepare_and_store_forensic(
+                    event_id=stream_event_id,
+                    ou_id=ctx.ou["ou_id"],
+                    user_id=ctx.user["user_id"],
+                    raw_prompt=all_input_text,
+                    raw_output="[OUTPUT_SUPPRESSED_BY_STREAM_GUARD]" if halted else raw_text,
+                    resolved_model_version=prov_res.resolved_model_version or prov_res.model,
+                    system_fingerprint=prov_res.system_fingerprint,
+                    provider_region=prov_res.provider_region,
+                    cross_border_transfer=prov_res.cross_border_transfer,
+                    rag_chunks=rag_chunks,
+                    custom_pii=custom_pii,
+                    aliases=stream_aliases,
+                    retention_days=retention_days,
+                )
+            )
             evt = self.audit.log_event(
                 user_id=ctx.user["user_id"],
                 ou_id=ctx.ou["ou_id"],
@@ -1557,12 +1779,8 @@ class GatewayPipeline:
                 cost_usd=cost_info["cost_usd"],
                 latency_ms=lat_ms,
                 retention_days=retention_days,
-                metadata={
-                    "stream": True,
-                    "halted_mid_stream": halted,
-                    "block_reason": block_reason,
-                    "input_quality": stream_iq_report,
-                },
+                metadata=stream_meta,
+                event_id=stream_event_id,
             )
             self.value_engine.record_outcome(
                 ou_id=ctx.ou["ou_id"],
@@ -1646,6 +1864,18 @@ class GatewayPipeline:
             if pii.blocked or comp.blocked:
                 statutes = list(comp.statutes_triggered) + (["THAI_PDPA_PII_POLICY"] if pii.blocked else [])
                 lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                emb_blk_id = f"evt-{uuid.uuid4().hex[:16]}"
+                emb_blk_meta = self._prepare_and_store_forensic(
+                    event_id=emb_blk_id,
+                    ou_id=ctx.ou["ou_id"],
+                    user_id=ctx.user["user_id"],
+                    raw_prompt=raw,
+                    resolved_model_version=model,
+                    provider_region="local",
+                    cross_border_transfer=False,
+                    custom_pii=custom_pii,
+                    retention_days=retention_days,
+                )
                 self.audit.log_event(
                     user_id=ctx.user["user_id"],
                     ou_id=ctx.ou["ou_id"],
@@ -1662,6 +1892,8 @@ class GatewayPipeline:
                     cost_usd=0.0,
                     latency_ms=lat_ms,
                     retention_days=retention_days,
+                    metadata=emb_blk_meta,
+                    event_id=emb_blk_id,
                 )
                 raise GatewayPipelineError(400, f"Embedding input blocked by gateway policy ({', '.join(statutes)})")
             for f in pii.findings:
@@ -1677,6 +1909,18 @@ class GatewayPipeline:
             completion_tokens=0,
             tokens_saved=0,
             cache_hit=False,
+        )
+        emb_evt_id = f"evt-{uuid.uuid4().hex[:16]}"
+        emb_meta = self._prepare_and_store_forensic(
+            event_id=emb_evt_id,
+            ou_id=ctx.ou["ou_id"],
+            user_id=ctx.user["user_id"],
+            raw_prompt="\n".join(inputs),
+            resolved_model_version=model,
+            provider_region="local",
+            cross_border_transfer=False,
+            custom_pii=custom_pii,
+            retention_days=retention_days,
         )
         evt = self.audit.log_event(
             user_id=ctx.user["user_id"],
@@ -1694,6 +1938,8 @@ class GatewayPipeline:
             cost_usd=cost_info["cost_usd"],
             latency_ms=lat_ms,
             retention_days=retention_days,
+            metadata=emb_meta,
+            event_id=emb_evt_id,
         )
         return {
             "object": "list",
@@ -2048,6 +2294,31 @@ class GatewayPipeline:
             kept_chunks.append(ch)
 
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        ing_evt_id = f"evt-{uuid.uuid4().hex[:16]}"
+        ing_meta: Dict[str, Any] = {
+            "doc_id": chunked["doc_id"],
+            "strategy": norm_strategy,
+            "chunks_total": chunked["total_chunks"],
+            "chunks_kept": len(kept_chunks),
+            "chunks_quarantined": len(quarantined_chunks),
+            "pii_redacted_count": pii_redacted_count,
+            "pii_redaction_bypassed": pii_redaction_bypassed,
+            "compliance_screen_bypassed": compliance_screen_bypassed,
+        }
+        ing_meta.update(
+            self._prepare_and_store_forensic(
+                event_id=ing_evt_id,
+                ou_id=ctx.ou["ou_id"],
+                user_id=ctx.user["user_id"],
+                raw_prompt=raw_content,
+                resolved_model_version=f"chunker:{norm_strategy}",
+                provider_region="local",
+                cross_border_transfer=False,
+                rag_chunks=[{"doc_id": chunked["doc_id"], "source": chunked["source"]}],
+                custom_pii=custom_pii,
+                retention_days=retention_days,
+            )
+        )
         evt = self.audit.log_event(
             user_id=ctx.user["user_id"],
             ou_id=ctx.ou["ou_id"],
@@ -2064,16 +2335,8 @@ class GatewayPipeline:
             cost_usd=0.0,
             latency_ms=latency_ms,
             retention_days=retention_days,
-            metadata={
-                "doc_id": chunked["doc_id"],
-                "strategy": norm_strategy,
-                "chunks_total": chunked["total_chunks"],
-                "chunks_kept": len(kept_chunks),
-                "chunks_quarantined": len(quarantined_chunks),
-                "pii_redacted_count": pii_redacted_count,
-                "pii_redaction_bypassed": pii_redaction_bypassed,
-                "compliance_screen_bypassed": compliance_screen_bypassed,
-            },
+            metadata=ing_meta,
+            event_id=ing_evt_id,
         )
         return {
             "event_id": evt["event_id"],
