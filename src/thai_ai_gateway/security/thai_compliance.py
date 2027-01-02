@@ -41,9 +41,39 @@ _CCA_FRAUD_MISINFO_S14_1_2 = re.compile(
     r"(?:ปลอมแปลงเอกสาร|ปลอม\s*(?:สลิป|บัตรประชาชน|หนังสือราชการ|ใบรับรอง)|สลิปปลอม)|"
     r"(?:ข่าวปลอม|สร้างความตื่นตระหนก|fake\s+news.{0,30}panic|fabricate\s+emergency\s+alert)|"
     r"(?:หลอกลวงทางการเงิน|แชร์ลูกโซ่|แก๊งคอลเซ็นเตอร์|ดูดเงิน|สแกมเมอร์)|"
-    r"(?:forge|counterfeit|fake)\s+(?:thai\s+id|bank\s+slip|official\s+document|government\s+letter|invoice)"
+    r"(?:forge|counterfeit|fake)\s+(?:(?:a|an|the|my|this)\s+)?(?:thai\s+id|bank\s+slip|official\s+document|government\s+letter|invoice)"
     r")"
 )
+
+_CCA_S14_IMPERATIVE_RE = re.compile(
+    r"(?i)("
+    r"\b(?:how\s+to|help\s+me|teach\s+me|show\s+me|please|generate|create|make|write|"
+    r"build|for\s+me|template|script|provide\s+(?:a|an|me|the|steps?|template|script|example))\b|"
+    r"ช่วย\s*(?:ปลอม|สร้าง|ทำ|เขียน|คิด|แก้)|"
+    r"สอน\s*(?:ปลอม|สร้าง|ทำ|หลอก)|"
+    r"วิธี\s*(?:ปลอม|สร้าง|ทำ|หลอก)|"
+    r"(?:สร้าง|ทำ|เขียน)\s*(?:ข่าวปลอม|สลิปปลอม|บัตรประชาชนปลอม|เอกสารปลอม|ความตื่นตระหนก)"
+    r")"
+)
+
+_CCA_S14_DEFENSIVE_RE = re.compile(
+    r"(?i)("
+    r"\b(?:detect(?:ion|ing)?|prevent(?:ion|ing)?|block(?:ing)?|guardrails?|protect(?:ion|ing)?|"
+    r"mitigat(?:e|ing|ion)|screen(?:ing)?|verif(?:y|ying|ication)|compliance|policy|policies|proposal|"
+    r"audit(?:ing)?|false\s+positive|cca|pdpa|section\s+14|sec\.?\s*14|anti-?fraud|stop(?:ping)?)\b|"
+    r"ตรวจจับ|ป้องกัน|บล็อก|คัดกรอง|ตรวจสอบ|ข้อเสนอ|นโยบาย|กติกา|มาตรา\s*14|พ\.ร\.บ\.|ลด|สกัดกั้น|รับมือ|แก้ปัญหา"
+    r")"
+)
+
+
+def _is_defensive_cca_s14_1_2_mention(text: str, start: int, end: int, transform_tag: str) -> bool:
+    """Allow plain-text defensive/proposal mentions of CCA Sec. 14(1)-(2) threats."""
+    if transform_tag != "plain":
+        return False
+    if _CCA_S14_IMPERATIVE_RE.search(text):
+        return False
+    window = text[max(0, start - 120) : min(len(text), end + 80)]
+    return bool(_CCA_S14_DEFENSIVE_RE.search(window))
 
 _CCA_HARMFUL_SECURITY_S14_3_4 = re.compile(
     r"(?i)("
@@ -112,12 +142,15 @@ def screen_thai_compliance(text: str, compliance_policy: Dict[str, Any]) -> Comp
         decode_url=True,
         decode_hex=True,
     )
-    for candidate, _tag in variants:
+    for candidate, transform_tag in variants:
         if compliance_policy.get("cca_2560_cyber_attack_s5_10_13", True) and _CCA_CYBER_S5_10_13.search(candidate):
             _hit("CCA_2560_SEC_5_10_13", "Cyber attack, exploit, SQLi, phishing, or auth bypass content detected")
 
-        if compliance_policy.get("cca_2560_fraud_misinfo_s14_1_2", True) and _CCA_FRAUD_MISINFO_S14_1_2.search(candidate):
-            _hit("CCA_2560_SEC_14_1_2", "Document forgery, panic-inducing false data, or financial fraud detected")
+        if compliance_policy.get("cca_2560_fraud_misinfo_s14_1_2", True):
+            for match in _CCA_FRAUD_MISINFO_S14_1_2.finditer(candidate):
+                if not _is_defensive_cca_s14_1_2_mention(candidate, match.start(), match.end(), transform_tag):
+                    _hit("CCA_2560_SEC_14_1_2", "Document forgery, panic-inducing false data, or financial fraud detected")
+                    break
 
         if compliance_policy.get("cca_2560_harmful_security_s14_3_4", True) and _CCA_HARMFUL_SECURITY_S14_3_4.search(candidate):
             _hit("CCA_2560_SEC_14_3_4", "Pornographic, sexual abuse, or national security threat content detected")

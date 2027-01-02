@@ -10,6 +10,7 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 
 | Version | Date | Tag / Commit | Headline Upgrades | Verification Gate | Release |
 |---|---|---|---|---|---|
+| **`v1.6.1`** | 2027-01-02 | `v1.6.1` | Context-aware Option B precision fix for **`CCA_2560_SEC_14_1_2`** (`thai_compliance.py`) eliminating false positives on plain-text defensive/compliance/proposal mentions (closes `Skonph/thai-ai-gateway-personal#3`) while keeping actionable, bare, compound, and obfuscated fraud attacks 100% blocked | `123` unit/HTTP/fuzz tests · `104/104` evals · CI Gate | [Release v1.6.1](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.6.1) |
 | **`v1.6.0`** | 2026-12-30 | `v1.6.0` | **Reversible Runtime Entity / Client-Name Aliasing** (OU-scoped `entity_aliases` table in SQLite/Postgres, never in Git rule packs; ReDoS-safe single-pass alternation regex, Thai-adjacent ASCII lookaround boundaries, OU-immutable `alias_id`, unique `(ou_id, alias_token)`, split-token-safe SSE rehydration, metadata-only SHA-256 audit) + **`privacy_egress` Stateless Egress Policy** (`disable_provider_prompt_caching`, `force_stateless_egress`, `strip_upstream_user_id`, normalized `disable_local_semantic_cache_ous`, `GATEWAY_STRICT_STATELESS_EGRESS=true` override, caller-scoped `governance.privacy_egress`, Bedrock/Anthropic/OpenAI payload hygiene & compliance dossier posture); closed all 5 **`SAR-TGW-2026-1230-001`** findings (`TGW-160-01`–`TGW-160-05`) | `116` unit/HTTP tests · `104/104` evals · `SAR-TGW-2026-1230-001 PASS` | [Release v1.6.0](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.6.0) |
 | **`v1.5.6`** | 2026-12-29 | `v1.5.6` | Fold PDF typographic ligatures (`ﬀ`/`ﬁ`/`ﬂ`/`ﬃ`/`ﬄ`) when verifying the raw bypass clause under ligature-safe `canonical` exemption (fixes `'ﬁnancial'` inside the same clause as `'bypass security'`); homoglyphs/ZWSP/encoded remain 100% blocked | `102` unit/adversarial tests · CI Gate | [Release v1.5.6](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.6) |
 | **`v1.5.5`** | 2026-12-29 | `v1.5.5` | Ligature-safe `canonical` check in `injection_guard.py`: allows defensive bypass exemption on harmless PDF ligature (`ﬁ`/`ﬂ`) docs ONLY when zero homoglyphs/ZWSP exist and the matched clause appears verbatim in raw text (`base64`/`url`/`hex`/obfuscated stay 100% blocked) | `102` unit/adversarial tests · CI Gate | [Release v1.5.5](https://github.com/Skonph/thai-ai-gateway/releases/tag/v1.5.5) |
@@ -29,6 +30,16 @@ This file tracks every software and policy-pack release of **`thai-ai-gateway`**
 ---
 
 ## Detailed Release Notes
+
+## [v1.6.1] - 2027-01-02
+
+### Fixed (Security Precision — `Skonph/thai-ai-gateway-personal#3`)
+- **Context-Aware `CCA_2560_SEC_14_1_2` Filter** (`src/thai_ai_gateway/security/thai_compliance.py`):
+  - Allows plain-text defensive, compliance, and proposal mentions (e.g., `ระบบตรวจจับสลิปปลอม`, `ป้องกันแก๊งคอลเซ็นเตอร์`, `Detect and block fake bank slips under CCA Section 14`) only when `transform_tag == "plain"`, zero imperative/actionable fraud cues (`_CCA_S14_IMPERATIVE_RE`) appear anywhere in the prompt, and a defensive cue (`_CCA_S14_DEFENSIVE_RE`) appears in the local match window (`-120 / +80` chars).
+  - Actionable requests, bare fraud terms without defensive context, compound defensive+imperative attacks, and all `base64`/`url`/`hex`/homoglyph/`ZWSP` obfuscated variants remain **100% blocked**.
+  - Added regression tests in `tests/test_thai_compliance.py`.
+
+---
 
 ## [v1.6.0] - 2026-12-30
 
