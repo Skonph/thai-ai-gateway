@@ -26,7 +26,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
+try:
+    from fastapi.testclient import TestClient  # type: ignore
+
+    HAS_FASTAPI = True
+except ImportError:
+    TestClient = None  # type: ignore
+    HAS_FASTAPI = False
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
@@ -34,10 +40,17 @@ for p in (str(REPO_ROOT), str(SRC_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from thai_ai_gateway.audit.forensic_vault import ForensicVault, ForensicVaultConfigError
+from thai_ai_gateway.audit.forensic_vault import (
+    ForensicVault,
+    ForensicVaultConfigError,
+    HAS_CRYPTOGRAPHY,
+)
 from thai_ai_gateway.audit.traffic_logger import TrafficAuditLogger
 from thai_ai_gateway.compliance.reporting import _canonical_sha256, _csv_safe
-from thai_ai_gateway.main import create_app
+if HAS_FASTAPI:
+    from thai_ai_gateway.main import create_app
+else:
+    create_app = None  # type: ignore
 from thai_ai_gateway.pipeline import GatewayPipeline
 from thai_ai_gateway.routing.http_transport import create_strict_ssl_context, validate_http_url
 from thai_ai_gateway.routing.providers import ProviderResult
@@ -95,6 +108,7 @@ class TestForensicsAndVault(unittest.TestCase):
             with self.assertRaises(ForensicVaultConfigError):
                 ForensicVault()
 
+    @unittest.skipUnless(HAS_CRYPTOGRAPHY, "cryptography not installed in zero-dep mode")
     def test_sqlite_permissions_and_zero_raw_pii_canary_in_logs_and_vault(self):
         with patch.dict(
             os.environ,
@@ -193,6 +207,7 @@ class TestForensicsAndVault(unittest.TestCase):
         self.assertTrue(pipe.audit.verify_chain()["valid"])
         store.close()
 
+    @unittest.skipUnless(HAS_CRYPTOGRAPHY, "cryptography not installed in zero-dep mode")
     def test_legal_hold_prevents_forensic_vault_purge(self):
         store = SqliteGatewayStore(db_path=self.db_path)
         audit = TrafficAuditLogger(store=store)
@@ -274,6 +289,7 @@ class TestForensicsExportAndTransportGuard(unittest.TestCase):
     def tearDown(self):
         self.tmpdir.cleanup()
 
+    @unittest.skipUnless(HAS_FASTAPI, "fastapi/httpx not installed in zero-dep mode")
     def test_forensics_export_auth_filtering_bundle_and_csv_safe(self):
         with patch.dict(os.environ, {"ADMIN_API_KEY": ADMIN_KEY, "REPORT_SIGNING_SECRET": "sig-secret-123"}):
             app = create_app(db_path=self.db_path, provider_invoker=_fake_invoker)
@@ -319,6 +335,7 @@ class TestForensicsExportAndTransportGuard(unittest.TestCase):
             self.assertEqual(r_csv.status_code, 200)
             self.assertIn("'=HYPERLINK(", r_csv.text)
 
+    @unittest.skipUnless(HAS_FASTAPI, "fastapi/httpx not installed in zero-dep mode")
     def test_hmac_anti_replay_and_mtls_and_outbound_tls(self):
         secret = "sme-novpn-hmac-secret-xyz"
         with patch.dict(
@@ -421,7 +438,8 @@ class TestForensicsExportAndTransportGuard(unittest.TestCase):
             )
             self.assertEqual(r_tamper.status_code, 401)
 
-        # Strict outbound TLS context & HTTPS enforcement
+    def test_strict_outbound_tls_and_https_enforcement(self):
+        # Strict outbound TLS context & HTTPS enforcement (zero-dep stdlib)
         ctx = create_strict_ssl_context()
         self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(ctx.check_hostname)
@@ -496,6 +514,7 @@ class TestForensicsExportAndTransportGuard(unittest.TestCase):
         self.assertEqual(stream_status, 413)
         self.assertEqual(reached, [])
 
+    @unittest.skipUnless(HAS_FASTAPI, "fastapi/httpx not installed in zero-dep mode")
     def test_tgw_170_02_hmac_signs_query_string(self):
         secret = "hmac-qs-secret"
         with patch.dict(
@@ -547,6 +566,7 @@ class TestForensicsExportAndTransportGuard(unittest.TestCase):
             self.assertTrue(out.startswith("'"), f"Failed to neutralize {payload!r}: got {out!r}")
         self.assertEqual(_csv_safe("normal text"), "normal text")
 
+    @unittest.skipUnless(HAS_CRYPTOGRAPHY, "cryptography not installed in zero-dep mode")
     def test_tgw_170_04_vault_aad_tenant_binding_and_kms_key_id_pin(self):
         from cryptography.exceptions import InvalidTag
 
